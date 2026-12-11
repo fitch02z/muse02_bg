@@ -14,6 +14,10 @@ on:
           - assets
           - settings
           - diagnose
+          - futures-assets
+          - futures-positions
+          - futures-order-dry
+          - futures-order
           - place-order-dry
           - place-order
       demo:
@@ -55,6 +59,20 @@ on:
         description: "Futures hedge mode: long/short (blank otherwise)"
         type: string
         default: ""
+      trade_side:
+        description: "Futures hedge mode: open or close"
+        type: choice
+        default: open
+        options:
+          - open
+          - close
+      margin_mode:
+        description: "Futures margin mode"
+        type: choice
+        default: crossed
+        options:
+          - crossed
+          - isolated
       confirm:
         description: "For place-order only: type DEMO or LIVE matching the mode"
         type: string
@@ -87,12 +105,14 @@ jobs:
           IN_PRICE: ${{ inputs.price }}
           IN_POS_SIDE: ${{ inputs.pos_side }}
           IN_CONFIRM: ${{ inputs.confirm }}
+          IN_TRADE_SIDE: ${{ inputs.trade_side }}
+          IN_MARGIN_MODE: ${{ inputs.margin_mode }}
         run: |
           set -euo pipefail
           DEMO_FLAG=""
           if [ "$IN_DEMO" = "true" ]; then DEMO_FLAG="--demo"; fi
           case "$IN_ACTION" in
-            assets|settings|diagnose)
+            assets|settings|diagnose|futures-assets|futures-positions)
               python3 bitget_local.py "$IN_ACTION" $DEMO_FLAG
               ;;
             place-order-dry|place-order)
@@ -105,6 +125,20 @@ jobs:
               if [ -n "$IN_PRICE" ]; then ARGS+=(--price "$IN_PRICE"); fi
               if [ -n "$IN_POS_SIDE" ]; then ARGS+=(--pos-side "$IN_POS_SIDE"); fi
               if [ "$IN_ACTION" = "place-order" ]; then
+                ARGS+=(--execute --confirm "$IN_CONFIRM")
+              fi
+              python3 bitget_local.py "${ARGS[@]}"
+              ;;
+            futures-order-dry|futures-order)
+              ARGS=(futures-order $DEMO_FLAG
+                --symbol "$IN_SYMBOL"
+                --side "$IN_SIDE"
+                --trade-side "$IN_TRADE_SIDE"
+                --order-type "$IN_ORDER_TYPE"
+                --qty "$IN_QTY"
+                --margin-mode "$IN_MARGIN_MODE")
+              if [ -n "$IN_PRICE" ]; then ARGS+=(--price "$IN_PRICE"); fi
+              if [ "$IN_ACTION" = "futures-order" ]; then
                 ARGS+=(--execute --confirm "$IN_CONFIRM")
               fi
               python3 bitget_local.py "${ARGS[@]}"
