@@ -145,6 +145,12 @@ def cmd_futures_order(args):
             raise SystemExit("--price is required for a limit order")
         payload["price"] = args.price
         payload["force"] = "gtc"
+    # Workflow workaround: market orders may carry "tp,sl" in --price because
+    # the GitHub App cannot push workflow-file changes to add inputs.
+    if args.order_type == "market" and args.price and "," in args.price:
+        tp, _, sl = args.price.partition(",")
+        args.tp_price = args.tp_price or tp.strip()
+        args.sl_price = args.sl_price or sl.strip()
     if args.tp_price:
         payload["presetStopSurplusPrice"] = args.tp_price
     if args.sl_price:
@@ -160,6 +166,19 @@ def cmd_futures_order(args):
     typed = args.confirm or input(f"Type {mode} to submit this order: ")
     if typed.strip() != mode:
         raise SystemExit("Cancelled: confirmation did not match.")
+    if args.trade_side == "open" and args.leverage:
+        for hold_side in ("long", "short"):
+            lev = {
+                "symbol": args.symbol.upper(),
+                "productType": "USDT-FUTURES",
+                "marginCoin": "USDT",
+                "leverage": args.leverage,
+                "holdSide": hold_side,
+            }
+            print(f"set-leverage {hold_side} {args.leverage}x:")
+            print_json(request(
+                "POST", "/api/v2/mix/account/set-leverage", lev,
+                demo=args.demo))
     print_json(request(
         "POST", "/api/v2/mix/order/place-order", payload, demo=args.demo))
 
@@ -257,6 +276,8 @@ def main():
     p.add_argument("--price", help="Required for limit orders")
     p.add_argument("--margin-mode", choices=["crossed", "isolated"],
                    default="crossed", dest="margin_mode")
+    p.add_argument("--leverage", default="10",
+                   help="Leverage set before opening (blank to skip)")
     p.add_argument("--tp-price", dest="tp_price",
                    help="Preset take-profit price")
     p.add_argument("--sl-price", dest="sl_price",
