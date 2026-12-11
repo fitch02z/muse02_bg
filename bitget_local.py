@@ -323,7 +323,7 @@ def _open_position(sym, direction, equity):
         try:
             request("POST", "/api/v2/mix/account/set-leverage", {
                 "symbol": sym, "productType": "USDT-FUTURES",
-                "marginCoin": "USDT", "leverage": "20",
+                "marginCoin": "USDT", "leverage": "50",
                 "holdSide": hold_side}, demo=True)
         except SystemExit:
             pass
