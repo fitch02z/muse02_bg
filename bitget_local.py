@@ -265,6 +265,9 @@ def _equity():
     return float(rows[0]["accountEquity"]) if rows else 0.0
 
 
+PARAMS = {"score_min": 0.5, "tp": 0.006, "sl": 0.0025, "size_mult": 1.0}
+
+
 def _scan(equity):
     """Rank liquid symbols by trend-aligned 5m momentum. Returns setups."""
     tick = _public(
@@ -296,7 +299,7 @@ def _scan(equity):
         if trend * mom15 < 0:
             continue
         score = abs(mom1h) * 100 + abs(mom15) * 100
-        if score < 0.5:
+        if score < PARAMS["score_min"]:
             continue
         setups.append({"symbol": sym, "direction": trend, "score": score})
     setups.sort(key=lambda x: x["score"], reverse=True)
@@ -310,7 +313,7 @@ def _open_position(sym, direction, equity):
     step = float(spec["sizeMultiplier"])
     min_usdt = float(spec["minTradeUSDT"])
     price = _demo_price(sym)
-    notional = max(min_usdt * 1.3, min(equity * 0.8, 12.0))
+    notional = max(min_usdt * 1.3, min(equity * 0.8, 12.0) * PARAMS["size_mult"])
     qty = int((notional / price) / step) * step
     if qty <= 0:
         return None
@@ -324,8 +327,8 @@ def _open_position(sym, direction, equity):
                 "holdSide": hold_side}, demo=True)
         except SystemExit:
             pass
-    tp = price * (1 + direction * 0.006)
-    sl = price * (1 - direction * 0.0025)
+    tp = price * (1 + direction * PARAMS["tp"])
+    sl = price * (1 - direction * PARAMS["sl"])
     payload = {
         "symbol": sym, "productType": "USDT-FUTURES",
         "marginMode": "crossed", "marginCoin": "USDT",
@@ -348,6 +351,10 @@ def cmd_scalp_session(minutes):
     print(f"SCALP session start minutes={minutes} equity={start_equity:.4f}",
           flush=True)
     opened = {}
+    last_seen = {}
+    loss_streak = 0
+    pause_until = 0
+    reviews = 0
     while time.time() < deadline:
         try:
             equity = _equity()
@@ -357,11 +364,35 @@ def cmd_scalp_session(minutes):
                   f"positions={len(positions)} "
                   f"{[(x['symbol'], x['holdSide'], x['total'], x['unrealizedPL']) for x in positions]}",
                   flush=True)
+            # detect closed positions and update the loss streak
+            for sym, prev_pl in list(last_seen.items()):
+                if sym not in held:
+                    del last_seen[sym]
+                    if prev_pl < 0:
+                        loss_streak += 1
+                        print(f"CLOSED {sym} approx_pl={prev_pl} "
+                              f"loss_streak={loss_streak}", flush=True)
+                    else:
+                        loss_streak = 0
+                        print(f"CLOSED {sym} approx_pl={prev_pl} "
+                              f"loss_streak reset", flush=True)
+            for x in positions:
+                last_seen[x["symbol"]] = float(x.get("unrealizedPL", 0))
+            if loss_streak >= 5:
+                reviews += 1
+                PARAMS["score_min"] = min(PARAMS["score_min"] + 0.2, 1.5)
+                PARAMS["tp"] = min(PARAMS["tp"] + 0.001, 0.010)
+                PARAMS["sl"] = max(PARAMS["sl"] - 0.0005, 0.0015)
+                PARAMS["size_mult"] = max(PARAMS["size_mult"] * 0.7, 0.3)
+                pause_until = time.time() + 1800
+                loss_streak = 0
+                print(f"REVIEW #{reviews} after 5 straight losses: pause "
+                      f"opening 30m, params -> {PARAMS}", flush=True)
             loss = start_equity - equity
             if equity < 8.0 or loss > 0.6:
                 print("SCALP circuit breaker: stop opening", flush=True)
                 break
-            if len(positions) < 50:
+            if len(positions) < 50 and time.time() >= pause_until:
                 for setup in _scan(equity):
                     if setup["symbol"] in held:
                         continue
