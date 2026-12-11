@@ -265,7 +265,7 @@ def _equity():
     return float(rows[0]["accountEquity"]) if rows else 0.0
 
 
-PARAMS = {"score_min": 0.5, "tp": 0.006, "sl": 0.0025, "size_mult": 1.0}
+PARAMS = {"score_min": 0.5, "tp": 0.006, "sl": 0.0025, "size_mult": 1.0, "risk_pct": 0.005}
 
 
 def _scan(equity):
@@ -313,20 +313,13 @@ def _open_position(sym, direction, equity):
     step = float(spec["sizeMultiplier"])
     min_usdt = float(spec["minTradeUSDT"])
     price = _demo_price(sym)
-    notional = max(min_usdt * 1.3, min(equity * 0.8, 12.0) * PARAMS["size_mult"])
+    risk_amt = equity * PARAMS["risk_pct"] * PARAMS["size_mult"]
+    notional = max(min_usdt * 1.3, min(risk_amt / PARAMS["sl"], equity * 4))
     qty = int((notional / price) / step) * step
     if qty <= 0:
         return None
     dec = len(str(step).split(".")[1]) if "." in str(step) else 0
     qty_s = f"{qty:.{dec}f}"
-    for hold_side in ("long", "short"):
-        try:
-            request("POST", "/api/v2/mix/account/set-leverage", {
-                "symbol": sym, "productType": "USDT-FUTURES",
-                "marginCoin": "USDT", "leverage": "50",
-                "holdSide": hold_side}, demo=True)
-        except SystemExit:
-            pass
     tp = price * (1 + direction * PARAMS["tp"])
     sl = price * (1 - direction * PARAMS["sl"])
     payload = {
