@@ -402,9 +402,10 @@ def cmd_scalp_session(minutes):
                     try:
                         got = _open_position(
                             setup["symbol"], setup["direction"], equity)
-                    except SystemExit as exc:
-                        print(f"open failed {setup['symbol']}: {exc}",
+                    except Exception as exc:
+                        print(f"open failed {setup['symbol']}: {exc!r}",
                               flush=True)
+                        held.add(setup["symbol"])  # skip this session
                         continue
                     if got:
                         held.add(setup["symbol"])
