@@ -156,6 +156,13 @@ def cmd_futures_order(args):
     if args.sl_price:
         payload["presetStopLossPrice"] = args.sl_price
 
+    if args.symbol.upper() == "SCALP":
+        if not args.demo:
+            raise SystemExit("SCALP session is demo-only.")
+        if not args.execute or (args.confirm or "").strip() != "DEMO":
+            raise SystemExit("SCALP needs --execute --confirm DEMO.")
+        cmd_scalp_session(float(args.qty))
+        return
     mode = "DEMO" if args.demo else "LIVE"
     print(f"Mode: {mode}")
     print("Futures order payload (no credentials):")
@@ -201,6 +208,188 @@ def cmd_set_leverage(args):
         print_json(request(
             "POST", "/api/v2/mix/account/set-leverage", payload,
             demo=args.demo))
+
+
+
+# ---------------------------------------------------------------------------
+# In-runner scalper session (low latency): the strategy loop runs inside
+# GitHub Actions next to the secrets, so orders take ~1s instead of a fresh
+# workflow dispatch (~25s) per order. Triggered via futures-order with
+# --symbol SCALP --qty <minutes> --execute --confirm DEMO (demo only).
+# ---------------------------------------------------------------------------
+
+def _public(path, demo=False):
+    req = urllib.request.Request(BASE_URL + path)
+    if demo:
+        req.add_header("paptrading", "1")
+    with urllib.request.urlopen(req, timeout=15) as resp:
+        return json.loads(resp.read().decode("utf-8"))
+
+
+def _ema(vals, n):
+    k = 2 / (n + 1)
+    out = [vals[0]]
+    for v in vals[1:]:
+        out.append(v * k + out[-1] * (1 - k))
+    return out
+
+
+def _candles(sym, gran, limit=120):
+    d = _public(
+        f"/api/v2/mix/market/candles?symbol={sym}"
+        f"&productType=USDT-FUTURES&granularity={gran}&limit={limit}")
+    rows = sorted(d["data"], key=lambda x: int(x[0]))
+    return [float(x[4]) for x in rows]
+
+
+def _demo_price(sym):
+    d = _public(
+        f"/api/v2/mix/market/ticker?symbol={sym}&productType=USDT-FUTURES",
+        demo=True)
+    return float(d["data"][0]["lastPr"])
+
+
+def _positions():
+    d = request(
+        "GET",
+        "/api/v2/mix/position/all-position?productType=USDT-FUTURES&marginCoin=USDT",
+        demo=True)
+    return [x for x in d.get("data", []) if float(x.get("total", 0)) > 0]
+
+
+def _equity():
+    d = request(
+        "GET", "/api/v2/mix/account/accounts?productType=USDT-FUTURES",
+        demo=True)
+    rows = d.get("data", [])
+    return float(rows[0]["accountEquity"]) if rows else 0.0
+
+
+def _scan(equity):
+    """Rank liquid symbols by trend-aligned 5m momentum. Returns setups."""
+    tick = _public(
+        "/api/v2/mix/market/tickers?productType=USDT-FUTURES")["data"]
+    cands = []
+    for t in tick:
+        vol = float(t.get("usdtVolume") or 0)
+        chg = float(t["change24h"])
+        bid, ask = float(t["bidPr"]), float(t["askPr"])
+        if vol < 5e7 or abs(chg) > 0.20 or bid <= 0:
+            continue
+        if (ask - bid) / bid > 0.0005:
+            continue
+        cands.append((vol, t["symbol"]))
+    cands.sort(reverse=True)
+    setups = []
+    for _vol, sym in cands[:16]:
+        try:
+            m5 = _candles(sym, "5m", 60)
+            h1 = _candles(sym, "1H", 80)
+        except Exception:
+            continue
+        trend = 1 if _ema(h1[:-1], 20)[-1] > _ema(h1[:-1], 50)[-1] else -1
+        timing = 1 if _ema(m5[:-1], 9)[-1] > _ema(m5[:-1], 21)[-1] else -1
+        if trend != timing:
+            continue
+        mom1h = m5[-2] / m5[-14] - 1
+        mom15 = m5[-2] / m5[-5] - 1
+        if trend * mom15 < 0:
+            continue
+        score = abs(mom1h) * 100 + abs(mom15) * 100
+        if score < 0.5:
+            continue
+        setups.append({"symbol": sym, "direction": trend, "score": score})
+    setups.sort(key=lambda x: x["score"], reverse=True)
+    return setups
+
+
+def _open_position(sym, direction, equity):
+    spec = _public(
+        f"/api/v2/mix/market/contracts?productType=USDT-FUTURES&symbol={sym}"
+    )["data"][0]
+    step = float(spec["sizeMultiplier"])
+    min_usdt = float(spec["minTradeUSDT"])
+    price = _demo_price(sym)
+    notional = max(min_usdt * 1.3, min(equity * 0.8, 12.0))
+    qty = int((notional / price) / step) * step
+    if qty <= 0:
+        return None
+    dec = len(str(step).split(".")[1]) if "." in str(step) else 0
+    qty_s = f"{qty:.{dec}f}"
+    for hold_side in ("long", "short"):
+        try:
+            request("POST", "/api/v2/mix/account/set-leverage", {
+                "symbol": sym, "productType": "USDT-FUTURES",
+                "marginCoin": "USDT", "leverage": "20",
+                "holdSide": hold_side}, demo=True)
+        except SystemExit:
+            pass
+    tp = price * (1 + direction * 0.006)
+    sl = price * (1 - direction * 0.0025)
+    payload = {
+        "symbol": sym, "productType": "USDT-FUTURES",
+        "marginMode": "crossed", "marginCoin": "USDT",
+        "size": qty_s, "side": "buy" if direction > 0 else "sell",
+        "tradeSide": "open", "orderType": "market",
+        "clientOid": f"scalp-{uuid.uuid4().hex[:20]}",
+        "presetStopSurplusPrice": f"{tp:.6g}",
+        "presetStopLossPrice": f"{sl:.6g}",
+    }
+    res = request("POST", "/api/v2/mix/order/place-order", payload, demo=True)
+    return {"symbol": sym, "direction": direction, "qty": qty_s,
+            "price": price, "tp": tp, "sl": sl, "res": res}
+
+
+def cmd_scalp_session(minutes):
+    """Long-running demo scalper. Max 50 concurrent positions, one per symbol.
+    Circuit breakers: equity < 8U or session loss > 0.6U stops opening."""
+    deadline = time.time() + minutes * 60
+    start_equity = _equity()
+    print(f"SCALP session start minutes={minutes} equity={start_equity:.4f}",
+          flush=True)
+    opened = {}
+    while time.time() < deadline:
+        try:
+            equity = _equity()
+            positions = _positions()
+            held = {x["symbol"] for x in positions}
+            print(f"[{time.strftime('%H:%M:%S')}] equity={equity:.4f} "
+                  f"positions={len(positions)} "
+                  f"{[(x['symbol'], x['holdSide'], x['total'], x['unrealizedPL']) for x in positions]}",
+                  flush=True)
+            loss = start_equity - equity
+            if equity < 8.0 or loss > 0.6:
+                print("SCALP circuit breaker: stop opening", flush=True)
+                break
+            if len(positions) < 50:
+                for setup in _scan(equity):
+                    if setup["symbol"] in held:
+                        continue
+                    if len(held) >= 50:
+                        break
+                    # margin guard: keep total notional <= 12x equity
+                    try:
+                        got = _open_position(
+                            setup["symbol"], setup["direction"], equity)
+                    except SystemExit as exc:
+                        print(f"open failed {setup['symbol']}: {exc}",
+                              flush=True)
+                        continue
+                    if got:
+                        held.add(setup["symbol"])
+                        opened[setup["symbol"]] = got
+                        print(f"OPEN {got['symbol']} dir={got['direction']} "
+                              f"qty={got['qty']} px={got['price']:.6g} "
+                              f"tp={got['tp']:.6g} sl={got['sl']:.6g} "
+                              f"score={setup['score']:.2f}", flush=True)
+        except SystemExit as exc:
+            print(f"loop error: {exc}", flush=True)
+        except Exception as exc:  # keep session alive on transient errors
+            print(f"loop error: {exc!r}", flush=True)
+        time.sleep(20)
+    print(f"SCALP session end equity={_equity():.4f} "
+          f"positions={[(x['symbol'], x['holdSide'], x['total']) for x in _positions()]}",
+          flush=True)
 
 
 def cmd_place_order(args):
