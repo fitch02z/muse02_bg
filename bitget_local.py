@@ -104,7 +104,6 @@ def cmd_diagnose(args):
         ("Classic spot assets", "/api/v2/spot/account/assets"),
         ("Classic futures USDT", "/api/v2/mix/account/accounts?productType=USDT-FUTURES"),
         ("Classic futures demo SUSDT", "/api/v2/mix/account/accounts?productType=SUSDT-FUTURES"),
-        ("All account balance", "/api/v2/account/all-account-balance"),
     ]
     for label, path in endpoints:
         print(f"\n=== {label}  GET {path} ===")
@@ -112,6 +111,53 @@ def cmd_diagnose(args):
             print_json(request("GET", path, demo=args.demo))
         except SystemExit as exc:
             print(f"ERROR: {exc}")
+
+
+def cmd_futures_assets(args):
+    print_json(request(
+        "GET", "/api/v2/mix/account/accounts?productType=USDT-FUTURES",
+        demo=args.demo))
+
+
+def cmd_futures_positions(args):
+    print_json(request(
+        "GET",
+        "/api/v2/mix/position/all-position?productType=USDT-FUTURES&marginCoin=USDT",
+        demo=args.demo))
+
+
+def cmd_futures_order(args):
+    """Classic futures order. Hedge mode: side=buy is long, sell is short;
+    tradeSide=open/close decides opening vs closing."""
+    payload = {
+        "symbol": args.symbol.upper(),
+        "productType": "USDT-FUTURES",
+        "marginMode": args.margin_mode,
+        "marginCoin": "USDT",
+        "size": args.qty,
+        "side": args.side,
+        "tradeSide": args.trade_side,
+        "orderType": args.order_type,
+        "clientOid": args.client_oid or f"muse-{uuid.uuid4().hex[:24]}",
+    }
+    if args.order_type == "limit":
+        if not args.price:
+            raise SystemExit("--price is required for a limit order")
+        payload["price"] = args.price
+        payload["force"] = "gtc"
+
+    mode = "DEMO" if args.demo else "LIVE"
+    print(f"Mode: {mode}")
+    print("Futures order payload (no credentials):")
+    print_json(payload)
+    if not args.execute:
+        print("\nDry run only. Nothing was sent. Add --execute to submit.")
+        return
+    typed = args.confirm or input(f"Type {mode} to submit this order: ")
+    if typed.strip() != mode:
+        raise SystemExit("Cancelled: confirmation did not match.")
+    print_json(request(
+        "POST", "/api/v2/mix/order/place-order", payload, demo=args.demo))
 
 
 def cmd_place_order(args):
@@ -165,6 +211,35 @@ def main():
         p = sub.add_parser(name, help=help_text)
         p.add_argument("--demo", action="store_true", help="Use Demo API key")
         p.set_defaults(func=func)
+
+    for name, func, help_text in (
+        ("futures-assets", cmd_futures_assets, "Classic futures account assets"),
+        ("futures-positions", cmd_futures_positions, "Classic futures positions"),
+    ):
+        p = sub.add_parser(name, help=help_text)
+        p.add_argument("--demo", action="store_true", help="Use Demo API key")
+        p.set_defaults(func=func)
+
+    p = sub.add_parser(
+        "futures-order", help="Classic futures order (dry run by default)")
+    p.add_argument("--symbol", required=True, help="For example BTCUSDT")
+    p.add_argument("--side", required=True, choices=["buy", "sell"],
+                   help="Hedge mode: buy=long direction, sell=short direction")
+    p.add_argument("--trade-side", required=True, choices=["open", "close"],
+                   dest="trade_side")
+    p.add_argument("--order-type", required=True,
+                   choices=["limit", "market"], dest="order_type")
+    p.add_argument("--qty", required=True, help="Size in base coin")
+    p.add_argument("--price", help="Required for limit orders")
+    p.add_argument("--margin-mode", choices=["crossed", "isolated"],
+                   default="crossed", dest="margin_mode")
+    p.add_argument("--client-oid", dest="client_oid")
+    p.add_argument("--demo", action="store_true", help="Use Demo API key")
+    p.add_argument("--execute", action="store_true",
+                   help="Actually submit; without this flag it is only a dry run")
+    p.add_argument("--confirm",
+                   help="Non-interactive confirmation: DEMO or LIVE")
+    p.set_defaults(func=cmd_futures_order)
 
     p = sub.add_parser("place-order", help="Place an order (dry run by default)")
     p.add_argument(
