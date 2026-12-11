@@ -13,6 +13,7 @@ on:
         options:
           - assets
           - settings
+          - diagnose
           - place-order-dry
           - place-order
       demo:
@@ -91,7 +92,7 @@ jobs:
           DEMO_FLAG=""
           if [ "$IN_DEMO" = "true" ]; then DEMO_FLAG="--demo"; fi
           case "$IN_ACTION" in
-            assets|settings)
+            assets|settings|diagnose)
               python3 bitget_local.py "$IN_ACTION" $DEMO_FLAG
               ;;
             place-order-dry|place-order)
