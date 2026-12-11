@@ -145,6 +145,10 @@ def cmd_futures_order(args):
             raise SystemExit("--price is required for a limit order")
         payload["price"] = args.price
         payload["force"] = "gtc"
+    if args.tp_price:
+        payload["presetStopSurplusPrice"] = args.tp_price
+    if args.sl_price:
+        payload["presetStopLossPrice"] = args.sl_price
 
     mode = "DEMO" if args.demo else "LIVE"
     print(f"Mode: {mode}")
@@ -158,6 +162,26 @@ def cmd_futures_order(args):
         raise SystemExit("Cancelled: confirmation did not match.")
     print_json(request(
         "POST", "/api/v2/mix/order/place-order", payload, demo=args.demo))
+
+
+def cmd_set_leverage(args):
+    """Set leverage for both hedge sides (demo/live per --demo)."""
+    mode = "DEMO" if args.demo else "LIVE"
+    typed = args.confirm or ""
+    if typed.strip() != mode:
+        raise SystemExit("Cancelled: confirmation did not match.")
+    for hold_side in ("long", "short"):
+        payload = {
+            "symbol": args.symbol.upper(),
+            "productType": "USDT-FUTURES",
+            "marginCoin": "USDT",
+            "leverage": args.leverage,
+            "holdSide": hold_side,
+        }
+        print(f"set-leverage {hold_side}:")
+        print_json(request(
+            "POST", "/api/v2/mix/account/set-leverage", payload,
+            demo=args.demo))
 
 
 def cmd_place_order(args):
@@ -233,6 +257,10 @@ def main():
     p.add_argument("--price", help="Required for limit orders")
     p.add_argument("--margin-mode", choices=["crossed", "isolated"],
                    default="crossed", dest="margin_mode")
+    p.add_argument("--tp-price", dest="tp_price",
+                   help="Preset take-profit price")
+    p.add_argument("--sl-price", dest="sl_price",
+                   help="Preset stop-loss price")
     p.add_argument("--client-oid", dest="client_oid")
     p.add_argument("--demo", action="store_true", help="Use Demo API key")
     p.add_argument("--execute", action="store_true",
@@ -240,6 +268,13 @@ def main():
     p.add_argument("--confirm",
                    help="Non-interactive confirmation: DEMO or LIVE")
     p.set_defaults(func=cmd_futures_order)
+
+    p = sub.add_parser("set-leverage", help="Set futures leverage both sides")
+    p.add_argument("--symbol", required=True)
+    p.add_argument("--leverage", required=True)
+    p.add_argument("--demo", action="store_true", help="Use Demo API key")
+    p.add_argument("--confirm", help="Non-interactive confirmation: DEMO or LIVE")
+    p.set_defaults(func=cmd_set_leverage)
 
     p = sub.add_parser("place-order", help="Place an order (dry run by default)")
     p.add_argument(
