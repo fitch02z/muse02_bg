@@ -95,6 +95,25 @@ def cmd_settings(args):
     print_json(request("GET", "/api/v3/account/settings", demo=args.demo))
 
 
+def cmd_diagnose(args):
+    """Read-only probe of every account bucket the funds might sit in."""
+    endpoints = [
+        ("UTA settings", "/api/v3/account/settings"),
+        ("UTA trading assets", "/api/v3/account/assets"),
+        ("UTA funding assets", "/api/v3/account/funding-assets"),
+        ("Classic spot assets", "/api/v2/spot/account/assets"),
+        ("Classic futures USDT", "/api/v2/mix/account/accounts?productType=USDT-FUTURES"),
+        ("Classic futures demo SUSDT", "/api/v2/mix/account/accounts?productType=SUSDT-FUTURES"),
+        ("All account balance", "/api/v2/account/all-account-balance"),
+    ]
+    for label, path in endpoints:
+        print(f"\n=== {label}  GET {path} ===")
+        try:
+            print_json(request("GET", path, demo=args.demo))
+        except SystemExit as exc:
+            print(f"ERROR: {exc}")
+
+
 def cmd_place_order(args):
     payload = {
         "category": args.category,
@@ -141,6 +160,7 @@ def main():
     for name, func, help_text in (
         ("assets", cmd_assets, "Read account assets"),
         ("settings", cmd_settings, "Read account settings"),
+        ("diagnose", cmd_diagnose, "Probe all account buckets (read-only)"),
     ):
         p = sub.add_parser(name, help=help_text)
         p.add_argument("--demo", action="store_true", help="Use Demo API key")
