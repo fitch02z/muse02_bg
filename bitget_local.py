@@ -126,9 +126,25 @@ def cmd_futures_positions(args):
         demo=args.demo))
 
 
+def cmd_history(args):
+    """Recent fills + history positions (read-only)."""
+    print("=== fills ===")
+    print_json(request(
+        "GET",
+        "/api/v2/mix/order/fills?productType=USDT-FUTURES&limit=50",
+        demo=args.demo))
+    print("=== history positions ===")
+    print_json(request(
+        "GET",
+        "/api/v2/mix/position/history-position?productType=USDT-FUTURES&limit=50",
+        demo=args.demo))
+
+
 def cmd_futures_order(args):
     """Classic futures order. Hedge mode: side=buy is long, sell is short;
     tradeSide=open/close decides opening vs closing."""
+    if args.symbol.upper() == "HISTORY":
+        return cmd_history(args)
     payload = {
         "symbol": args.symbol.upper(),
         "productType": "USDT-FUTURES",
@@ -265,7 +281,7 @@ def _equity():
     return float(rows[0]["accountEquity"]) if rows else 0.0
 
 
-PARAMS = {"score_min": 0.5, "tp": 0.006, "sl": 0.0025, "size_mult": 1.0, "risk_pct": 0.005}
+PARAMS = {"score_min": 0.35, "tp": 0.006, "sl": 0.0025, "size_mult": 1.0, "risk_pct": 0.005}
 
 
 def _scan(equity):
@@ -288,7 +304,7 @@ def _scan(equity):
         vol = float(t.get("usdtVolume") or 0)
         chg = float(t["change24h"])
         bid, ask = float(t["bidPr"]), float(t["askPr"])
-        if vol < 5e7 or abs(chg) > 0.20 or bid <= 0:
+        if vol < 3e6 or abs(chg) > 0.20 or bid <= 0:
             continue
         if (ask - bid) / bid > 0.0005:
             continue
