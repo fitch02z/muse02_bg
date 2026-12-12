@@ -289,13 +289,11 @@ def _scan(equity):
     tick = _public(
         "/api/v2/mix/market/tickers?productType=USDT-FUTURES")["data"]
     whitelist = {
+        # Only symbols that exist on Bitget demo (paptrading) universe.
         "BTCUSDT", "ETHUSDT", "SOLUSDT", "XRPUSDT", "DOGEUSDT", "BNBUSDT",
         "ADAUSDT", "LINKUSDT", "AVAXUSDT", "DOTUSDT", "LTCUSDT", "NEARUSDT",
-        "ATOMUSDT", "UNIUSDT", "ARBUSDT", "OPUSDT", "INJUSDT", "SUIUSDT",
-        "APTUSDT", "SEIUSDT", "TIAUSDT", "PEPEUSDT", "WIFUSDT", "BONKUSDT",
-        "FILUSDT", "ETCUSDT", "BCHUSDT", "TRXUSDT", "AAVEUSDT", "MKRUSDT",
-        "RNDRUSDT", "FETUSDT", "GRTUSDT", "SANDUSDT", "MANAUSDT", "AXSUSDT",
-        "ZECUSDT", "XMRUSDT", "DASHUSDT", "HBARUSDT", "ICPUSDT", "VETUSDT",
+        "UNIUSDT", "PEPEUSDT", "BCHUSDT", "TRXUSDT", "CRVUSDT", "HYPEUSDT",
+        "SHIBUSDT", "XAUUSDT", "XAGUSDT",
     }
     cands = []
     for t in tick:
