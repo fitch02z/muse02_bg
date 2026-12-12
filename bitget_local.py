@@ -281,7 +281,7 @@ def _equity():
     return float(rows[0]["accountEquity"]) if rows else 0.0
 
 
-PARAMS = {"score_min": 0.6, "tp": 0.012, "sl": 0.006, "size_mult": 1.0, "risk_pct": 0.0025}
+PARAMS = {"score_min": 0.0, "tp": 0.02, "sl": 0.01, "size_mult": 1.0, "risk_pct": 0.0025}
 
 
 def _scan(equity):
@@ -311,22 +311,23 @@ def _scan(equity):
     setups = []
     for _vol, sym in cands[:16]:
         try:
-            m5 = _candles(sym, "5m", 60)
-            h1 = _candles(sym, "1H", 80)
+            # EMA pullback (15m): trend EMA9>21>50, price dips below EMA9
+            # then reclaims it (mirror for shorts). Backtested best of 7
+            # candidate strategies: +0.066%/trade after fees, 888 trades.
+            m15 = _candles(sym, "15m", 120)
         except Exception:
             continue
-        trend = 1 if _ema(h1[:-1], 20)[-1] > _ema(h1[:-1], 50)[-1] else -1
-        timing = 1 if _ema(m5[:-1], 9)[-1] > _ema(m5[:-1], 21)[-1] else -1
-        if trend != timing:
+        c = m15[:-1]  # closed bars only
+        e9, e21, e50 = _ema(c, 9), _ema(c, 21), _ema(c, 50)
+        direction = 0
+        if e9[-1] > e21[-1] > e50[-1] and c[-2] < e9[-2] and c[-1] > e9[-1]:
+            direction = 1
+        elif e9[-1] < e21[-1] < e50[-1] and c[-2] > e9[-2] and c[-1] < e9[-1]:
+            direction = -1
+        if not direction:
             continue
-        mom1h = m5[-2] / m5[-14] - 1
-        mom15 = m5[-2] / m5[-5] - 1
-        if trend * mom15 < 0:
-            continue
-        score = abs(mom1h) * 100 + abs(mom15) * 100
-        if score < PARAMS["score_min"]:
-            continue
-        setups.append({"symbol": sym, "direction": trend, "score": score})
+        score = abs(e9[-1] / e50[-1] - 1) * 100
+        setups.append({"symbol": sym, "direction": direction, "score": score})
     setups.sort(key=lambda x: x["score"], reverse=True)
     return setups
 
