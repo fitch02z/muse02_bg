@@ -372,6 +372,30 @@ def cmd_scalp_session(minutes):
     opened = {}
     last_seen = {}
     closed_at = {}  # symbol -> time its position closed; 45m re-entry cooldown
+    # Seed the cooldown from exchange history so it survives session
+    # restarts (in-memory only state let NEAR re-open 14m after a stop-out
+    # on 2026-12-13). Fail open: a history read error must not kill trading.
+    try:
+        hist = request(
+            "GET",
+            "/api/v2/mix/position/history-position"
+            "?productType=USDT-FUTURES&limit=50",
+            demo=True)
+        rows = hist.get("data", [])
+        if isinstance(rows, dict):
+            rows = next((v for v in rows.values() if isinstance(v, list)), [])
+        now = time.time()
+        for row in rows:
+            closed_ts = int(row.get("utime", 0)) / 1000
+            if now - closed_ts < 2700:
+                sym = row.get("symbol")
+                if sym and closed_ts > closed_at.get(sym, 0):
+                    closed_at[sym] = closed_ts
+        if closed_at:
+            print(f"cooldown seeded from history: {sorted(closed_at)}",
+                  flush=True)
+    except Exception as exc:
+        print(f"cooldown seed failed (continuing): {exc!r}", flush=True)
     loss_streak = 0
     pause_until = 0
     reviews = 0
@@ -402,7 +426,9 @@ def cmd_scalp_session(minutes):
             if loss_streak >= 5:
                 reviews += 1
                 PARAMS["score_min"] = min(PARAMS["score_min"] + 0.2, 1.5)
-                PARAMS["tp"] = min(PARAMS["tp"] + 0.001, 0.010)
+                # Cap must stay above v3 tp=0.02, else a review would cut
+                # the target to 1.0% instead of widening it.
+                PARAMS["tp"] = min(PARAMS["tp"] + 0.001, 0.030)
                 PARAMS["sl"] = max(PARAMS["sl"] - 0.0005, 0.0015)
                 PARAMS["size_mult"] = max(PARAMS["size_mult"] * 0.7, 0.3)
                 pause_until = time.time() + 1800
@@ -417,6 +443,8 @@ def cmd_scalp_session(minutes):
                 for setup in _scan(equity):
                     if setup["symbol"] in held:
                         continue
+                    if setup["score"] < PARAMS["score_min"]:
+                        continue  # review tightening must actually filter
                     if time.time() - closed_at.get(setup["symbol"], 0) < 2700:
                         continue  # 45m cooldown after close, avoid churn
                     if len(held) >= 50:
