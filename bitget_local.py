@@ -370,6 +370,7 @@ def cmd_scalp_session(minutes):
           flush=True)
     opened = {}
     last_seen = {}
+    closed_at = {}  # symbol -> time its position closed; 45m re-entry cooldown
     loss_streak = 0
     pause_until = 0
     reviews = 0
@@ -386,6 +387,7 @@ def cmd_scalp_session(minutes):
             for sym, prev_pl in list(last_seen.items()):
                 if sym not in held:
                     del last_seen[sym]
+                    closed_at[sym] = time.time()
                     if prev_pl < 0:
                         loss_streak += 1
                         print(f"CLOSED {sym} approx_pl={prev_pl} "
@@ -414,6 +416,8 @@ def cmd_scalp_session(minutes):
                 for setup in _scan(equity):
                     if setup["symbol"] in held:
                         continue
+                    if time.time() - closed_at.get(setup["symbol"], 0) < 2700:
+                        continue  # 45m cooldown after close, avoid churn
                     if len(held) >= 50:
                         break
                     # margin guard: keep total notional <= 12x equity
