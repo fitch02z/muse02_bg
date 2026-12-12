@@ -281,7 +281,7 @@ def _equity():
     return float(rows[0]["accountEquity"]) if rows else 0.0
 
 
-PARAMS = {"score_min": 0.35, "tp": 0.006, "sl": 0.0025, "size_mult": 1.0, "risk_pct": 0.005}
+PARAMS = {"score_min": 0.45, "tp": 0.009, "sl": 0.0045, "size_mult": 1.0, "risk_pct": 0.005}
 
 
 def _scan(equity):
@@ -353,8 +353,8 @@ def _open_position(sym, direction, equity):
         "size": qty_s, "side": "buy" if direction > 0 else "sell",
         "tradeSide": "open", "orderType": "market",
         "clientOid": f"scalp-{uuid.uuid4().hex[:20]}",
-        "presetStopSurplusPrice": f"{tp:.6g}",
-        "presetStopLossPrice": f"{sl:.6g}",
+        "presetStopSurplusPrice": f"{tp:.{int(spec.get('pricePlace', 6))}f}",
+        "presetStopLossPrice": f"{sl:.{int(spec.get('pricePlace', 6))}f}",
     }
     res = request("POST", "/api/v2/mix/order/place-order", payload, demo=True)
     return {"symbol": sym, "direction": direction, "qty": qty_s,
