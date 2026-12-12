@@ -281,7 +281,7 @@ def _equity():
     return float(rows[0]["accountEquity"]) if rows else 0.0
 
 
-PARAMS = {"score_min": 0.6, "tp": 0.009, "sl": 0.0045, "size_mult": 1.0, "risk_pct": 0.0025}
+PARAMS = {"score_min": 0.6, "tp": 0.012, "sl": 0.006, "size_mult": 1.0, "risk_pct": 0.0025}
 
 
 def _scan(equity):
