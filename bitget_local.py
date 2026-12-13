@@ -339,6 +339,19 @@ def _open_position(sym, direction, equity):
     step = float(spec["sizeMultiplier"])
     min_usdt = float(spec["minTradeUSDT"])
     price = _demo_price(sym)
+    # TP/SL anchor to this pre-trade demo quote; if demo price deviates
+    # >0.3% from live, actual TP/SL distances distort badly (PEPE
+    # 2026-12-13: TP shrank to ~0.29%, SL stretched to ~2.76%). Skip.
+    try:
+        live = float(_public(
+            f"/api/v2/mix/market/ticker?symbol={sym}"
+            "&productType=USDT-FUTURES")["data"][0]["lastPr"])
+        if live > 0 and abs(price / live - 1) > 0.003:
+            print(f"skip {sym}: demo/live deviation "
+                  f"{price / live - 1:+.2%} > 0.3%", flush=True)
+            return None
+    except Exception:
+        pass
     risk_amt = equity * PARAMS["risk_pct"] * PARAMS["size_mult"]
     # Floor is the venue minimum order; at ~8.7U equity it overrides the
     # 0.25% risk budget (DOGE 2026-12-13 SL cost 0.83% of equity), so keep
@@ -452,7 +465,14 @@ def cmd_scalp_session(minutes):
                         continue  # 45m cooldown after close, avoid churn
                     if len(held) >= 50:
                         break
-                    # margin guard: keep total notional <= 12x equity
+                    # margin guard: total notional <= 12x equity, scaled
+                    # by size_mult so loss-streak reviews actually de-risk
+                    # (per-trade size is floored by venue minimum).
+                    total_notional = sum(
+                        float(x["total"]) * float(x.get("markPrice") or 0)
+                        for x in positions)
+                    if total_notional > 12 * equity * PARAMS["size_mult"]:
+                        break
                     try:
                         got = _open_position(
                             setup["symbol"], setup["direction"], equity)
