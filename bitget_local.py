@@ -340,7 +340,10 @@ def _open_position(sym, direction, equity):
     min_usdt = float(spec["minTradeUSDT"])
     price = _demo_price(sym)
     risk_amt = equity * PARAMS["risk_pct"] * PARAMS["size_mult"]
-    notional = max(min_usdt * 1.3, min(risk_amt / PARAMS["sl"], equity * 4))
+    # Floor is the venue minimum order; at ~8.7U equity it overrides the
+    # 0.25% risk budget (DOGE 2026-12-13 SL cost 0.83% of equity), so keep
+    # the buffer over the minimum small: 1.15x instead of 1.3x.
+    notional = max(min_usdt * 1.15, min(risk_amt / PARAMS["sl"], equity * 4))
     qty = int((notional / price) / step) * step
     if qty <= 0:
         return None
