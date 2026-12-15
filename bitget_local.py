@@ -333,7 +333,9 @@ def _scan(equity):
         "BTCUSDT", "ETHUSDT", "SOLUSDT", "XRPUSDT", "DOGEUSDT", "BNBUSDT",
         "ADAUSDT", "LINKUSDT", "AVAXUSDT", "DOTUSDT", "LTCUSDT", "NEARUSDT",
         "UNIUSDT", "PEPEUSDT", "BCHUSDT", "TRXUSDT", "CRVUSDT", "HYPEUSDT",
-        "SHIBUSDT", "XAUUSDT", "XAGUSDT",
+        "SHIBUSDT",
+        # XAU/XAG removed 2026-12-15: v4 backtest negative on metals
+        # (XAG -0.313%/trade, XAU -0.311%/trade, ~31d 15m).
     }
     cands = []
     for t in tick:
