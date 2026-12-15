@@ -318,6 +318,19 @@ def _demo_price(sym):
     return float(d["data"][0]["lastPr"])
 
 
+def _demo_quote(sym):
+    """(bid, ask, last) on the demo book. Spreads on wide demo symbols
+    run 0.7-2.1%, so lastPr is not an executable price: anchor preset
+    TP/SL and sizing to ask (long) / bid (short)."""
+    d = _public(
+        f"/api/v2/mix/market/ticker?symbol={sym}&productType=USDT-FUTURES",
+        demo=True)["data"][0]
+    last = float(d["lastPr"])
+    bid = float(d.get("bidPr") or last)
+    ask = float(d.get("askPr") or last)
+    return bid, ask, last
+
+
 def _positions():
     d = request(
         "GET",
@@ -334,7 +347,7 @@ def _equity():
     return float(rows[0]["accountEquity"]) if rows else 0.0
 
 
-PARAMS = {"score_min": 0.0, "tp": 0.008, "sl": 0.004, "size_mult": 1.0, "risk_pct": 0.005}
+PARAMS = {"score_min": 0.0, "tp": 0.020, "sl": 0.010, "size_mult": 1.0, "risk_pct": 0.005}
 
 
 def _scan(equity):
@@ -348,6 +361,21 @@ def _scan(equity):
     were about -0.09%/trade: the demo price process itself is strongly
     mean-reverting, which is the edge being traded here. It will not
     transfer to live trading as-is.
+
+    v5.1 (2026-12-16 02:11 review after 5 straight losses, -0.50U in
+    ~1.5h): live fills showed the 0.02% slippage assumption was wrong --
+    demo bid/ask spreads on the wide symbols the signal prefers are
+    0.7-2.1% (AVAX 0.95%, NEAR 0.72%), so crossing the spread costs
+    ~0.25-0.45%/side and preset TP/SL anchored to lastPr sat inside the
+    spread (realised losses 0.9-1.4% vs 0.4% SL). Re-backtest on fresh
+    demo 1m (17 syms x 12000 bars, hidden_files/v5_review_bt.py): at
+    0.25%/side slippage the original params lose -0.36%/trade and
+    single-family changes stay negative (dev 1.0% only: -0.145%;
+    TP2.0/SL1.0 only: -0.240%); jointly dev >= 1.0% + TP 2.0% / SL 1.0%
+    gives 8.4 trades/day, win 50%, +0.075%/trade, halves +0.059/+0.091.
+    Entry deviation and TP/SL scale jointly determine spread coverage,
+    so they move together. Preset TP/SL now anchor to the executable
+    bid/ask instead of lastPr. Still demo-only edge; not for live.
     """
     from concurrent.futures import ThreadPoolExecutor
     universe = [
@@ -361,7 +389,7 @@ def _scan(equity):
             if len(c) < 60 or c[-1] <= 0:
                 return None
             dev = c[-1] / _ema(c, 21)[-1] - 1
-            if abs(dev) < 0.007:
+            if abs(dev) < 0.010:
                 return None
             return {"symbol": sym, "direction": -1 if dev > 0 else 1,
                     "score": abs(dev) * 100}
@@ -378,9 +406,12 @@ def _open_position(sym, direction, equity):
     )["data"][0]
     step = float(spec["sizeMultiplier"])
     min_usdt = float(spec["minTradeUSDT"])
-    price = _demo_price(sym)
-    # v5 trades the demo price process itself; TP/SL anchor to the demo
-    # quote and demo/live deviation is not a skip reason anymore.
+    bid, ask, _last = _demo_quote(sym)
+    price = ask if direction > 0 else bid
+    # v5 trades the demo price process itself; TP/SL anchor to the
+    # executable side of the demo book (v5.1: lastPr anchoring put the
+    # preset levels inside the 0.7-2.1% demo spread). Demo/live
+    # deviation is not a skip reason.
     risk_amt = equity * PARAMS["risk_pct"] * PARAMS["size_mult"]
     # Floor is the venue minimum order; at ~8.7U equity it overrides the
     # 0.25% risk budget (DOGE 2026-12-13 SL cost 0.83% of equity), so keep
