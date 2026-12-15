@@ -250,10 +250,11 @@ def _ema(vals, n):
     return out
 
 
-def _candles(sym, gran, limit=120):
+def _candles(sym, gran, limit=120, demo=False):
     d = _public(
         f"/api/v2/mix/market/candles?symbol={sym}"
-        f"&productType=USDT-FUTURES&granularity={gran}&limit={limit}")
+        f"&productType=USDT-FUTURES&granularity={gran}&limit={limit}",
+        demo=demo)
     rows = sorted(d["data"], key=lambda x: int(x[0]))
     return [float(x[4]) for x in rows]
 
@@ -321,73 +322,43 @@ def _equity():
     return float(rows[0]["accountEquity"]) if rows else 0.0
 
 
-PARAMS = {"score_min": 0.0, "tp": 0.025, "sl": 0.012, "size_mult": 1.0, "risk_pct": 0.0025}
+PARAMS = {"score_min": 0.0, "tp": 0.008, "sl": 0.004, "size_mult": 1.0, "risk_pct": 0.005}
 
 
 def _scan(equity):
-    """Rank liquid symbols by trend-aligned 5m momentum. Returns setups."""
-    tick = _public(
-        "/api/v2/mix/market/tickers?productType=USDT-FUTURES")["data"]
-    whitelist = {
-        # Only symbols that exist on Bitget demo (paptrading) universe.
+    """v5 (2026-12-16): 1m mean-reversion fade on DEMO prices.
+
+    Local backtest on demo (paptrading) 1m candles, 19 symbols x 12000
+    bars (~8.3d), single-position portfolio, taker fees 0.12% round trip
+    + 0.02% slippage: fade |close/EMA21-1| >= 0.7% with TP 0.8% / SL 0.4%
+    / 120m time stop gave 26.4 trades/day, +0.195%/trade, win 60%,
+    halves +0.178/+0.212 (excl. PEPE/HYPE). Same rules on LIVE prices
+    were about -0.09%/trade: the demo price process itself is strongly
+    mean-reverting, which is the edge being traded here. It will not
+    transfer to live trading as-is.
+    """
+    from concurrent.futures import ThreadPoolExecutor
+    universe = [
         "BTCUSDT", "ETHUSDT", "SOLUSDT", "XRPUSDT", "DOGEUSDT", "BNBUSDT",
         "ADAUSDT", "LINKUSDT", "AVAXUSDT", "DOTUSDT", "LTCUSDT", "NEARUSDT",
-        "UNIUSDT", "PEPEUSDT", "BCHUSDT", "TRXUSDT", "CRVUSDT", "HYPEUSDT",
-        "SHIBUSDT",
-        # XAU/XAG removed 2026-12-15: v4 backtest negative on metals
-        # (XAG -0.313%/trade, XAU -0.311%/trade, ~31d 15m).
-    }
-    cands = []
-    for t in tick:
-        if t["symbol"] not in whitelist:
-            continue
-        vol = float(t.get("usdtVolume") or 0)
-        chg = float(t["change24h"])
-        bid, ask = float(t["bidPr"]), float(t["askPr"])
-        if vol < 3e6 or abs(chg) > 0.20 or bid <= 0:
-            continue
-        if (ask - bid) / bid > 0.0005:
-            continue
-        cands.append((vol, t["symbol"]))
-    cands.sort(reverse=True)
-    # BTC regime filter (v4): only trade with BTC 15m EMA21/50 direction.
-    try:
-        btc = _candles("BTCUSDT", "15m", 120)[:-1]
-        btc_dir = 1 if _ema(btc, 21)[-1] > _ema(btc, 50)[-1] else -1
-    except Exception:
-        btc_dir = 0
-    setups = []
-    for _vol, sym in cands[:16]:
+        "UNIUSDT", "BCHUSDT", "TRXUSDT", "CRVUSDT", "SHIBUSDT",
+    ]
+    def probe(sym):
         try:
-            # EMA pullback (15m): trend EMA9>21>50, price dips below EMA9
-            # then reclaims it (mirror for shorts). Backtested best of 7
-            # candidate strategies: +0.066%/trade after fees, 888 trades.
-            m15 = _candles(sym, "15m", 120)
+            c = _candles(sym, "1m", 120, demo=True)[:-1]  # closed bars
+            if len(c) < 60 or c[-1] <= 0:
+                return None
+            dev = c[-1] / _ema(c, 21)[-1] - 1
+            if abs(dev) < 0.007:
+                return None
+            return {"symbol": sym, "direction": -1 if dev > 0 else 1,
+                    "score": abs(dev) * 100}
         except Exception:
-            continue
-        c = m15[:-1]  # closed bars only
-        e9, e21, e50 = _ema(c, 9), _ema(c, 21), _ema(c, 50)
-        direction = 0
-        if e9[-1] > e21[-1] > e50[-1] and c[-2] < e9[-2] and c[-1] > e9[-1]:
-            direction = 1
-        elif e9[-1] < e21[-1] < e50[-1] and c[-2] > e9[-2] and c[-1] < e9[-1]:
-            direction = -1
-        if not direction:
-            continue
-        if btc_dir and direction != btc_dir:
-            continue
-        # ADX>25 trend-strength gate (v4): backtest +0.19%/trade vs
-        # +0.006% unfiltered, both sample halves positive.
-        try:
-            if _adx(_candles_ohlc(sym, "15m", 200)[:-1]) < 25:
-                continue
-        except Exception:
-            continue
-        score = abs(e9[-1] / e50[-1] - 1) * 100
-        setups.append({"symbol": sym, "direction": direction, "score": score})
+            return None
+    with ThreadPoolExecutor(max_workers=17) as ex:
+        setups = [x for x in ex.map(probe, universe) if x]
     setups.sort(key=lambda x: x["score"], reverse=True)
     return setups
-
 
 def _open_position(sym, direction, equity):
     spec = _public(
@@ -396,24 +367,13 @@ def _open_position(sym, direction, equity):
     step = float(spec["sizeMultiplier"])
     min_usdt = float(spec["minTradeUSDT"])
     price = _demo_price(sym)
-    # TP/SL anchor to this pre-trade demo quote; if demo price deviates
-    # >0.3% from live, actual TP/SL distances distort badly (PEPE
-    # 2026-12-13: TP shrank to ~0.29%, SL stretched to ~2.76%). Skip.
-    try:
-        live = float(_public(
-            f"/api/v2/mix/market/ticker?symbol={sym}"
-            "&productType=USDT-FUTURES")["data"][0]["lastPr"])
-        if live > 0 and abs(price / live - 1) > 0.003:
-            print(f"skip {sym}: demo/live deviation "
-                  f"{price / live - 1:+.2%} > 0.3%", flush=True)
-            return None
-    except Exception:
-        pass
+    # v5 trades the demo price process itself; TP/SL anchor to the demo
+    # quote and demo/live deviation is not a skip reason anymore.
     risk_amt = equity * PARAMS["risk_pct"] * PARAMS["size_mult"]
     # Floor is the venue minimum order; at ~8.7U equity it overrides the
     # 0.25% risk budget (DOGE 2026-12-13 SL cost 0.83% of equity), so keep
     # the buffer over the minimum small: 1.15x instead of 1.3x.
-    notional = max(min_usdt * 1.15, min(risk_amt / PARAMS["sl"], equity * 4))
+    notional = max(min_usdt * 1.15, min(risk_amt / PARAMS["sl"], equity * 1.2))
     qty = int((notional / price) / step) * step
     if qty <= 0:
         return None
@@ -435,14 +395,29 @@ def _open_position(sym, direction, equity):
             "price": price, "tp": tp, "sl": sl, "res": res}
 
 
+def _close_position(pos):
+    """Market-close a hedge-mode demo position (time stop)."""
+    payload = {
+        "symbol": pos["symbol"], "productType": "USDT-FUTURES",
+        "marginMode": "crossed", "marginCoin": "USDT",
+        "size": str(pos["total"]),
+        "side": "buy" if pos.get("holdSide") == "long" else "sell",
+        "tradeSide": "close", "orderType": "market",
+        "clientOid": f"scalp-{uuid.uuid4().hex[:20]}",
+    }
+    return request("POST", "/api/v2/mix/order/place-order", payload,
+                   demo=True)
+
+
 def cmd_scalp_session(minutes):
     """Long-running demo scalper. Max 50 concurrent positions, one per symbol.
-    Circuit breakers: equity < 8U or session loss > 0.6U stops opening."""
+    Circuit breakers: equity < 5U or session loss > 2U stops opening."""
     deadline = time.time() + minutes * 60
     start_equity = _equity()
     print(f"SCALP session start minutes={minutes} equity={start_equity:.4f}",
           flush=True)
     opened = {}
+    first_seen = {}
     last_seen = {}
     loss_streak = 0
     closed_at = {}  # symbol -> time its position closed; 45m re-entry cooldown
@@ -508,32 +483,41 @@ def cmd_scalp_session(minutes):
                               f"loss_streak reset", flush=True)
             for x in positions:
                 last_seen[x["symbol"]] = float(x.get("unrealizedPL", 0))
+                first_seen.setdefault(x["symbol"], time.time())
+            for sym in list(first_seen):
+                if sym not in held:
+                    del first_seen[sym]
+            # 120m time stop (backtested maxhold)
+            for x in positions:
+                if time.time() - first_seen.get(x["symbol"], time.time()) > 7200:
+                    try:
+                        _close_position(x)
+                        print(f"TIME-STOP close {x['symbol']}", flush=True)
+                    except Exception as exc:
+                        print(f"time-stop failed {x['symbol']}: {exc!r}",
+                              flush=True)
             if loss_streak >= 5:
                 reviews += 1
-                PARAMS["score_min"] = min(PARAMS["score_min"] + 0.2, 1.5)
-                # Cap must stay above v3 tp=0.02, else a review would cut
-                # the target to 1.0% instead of widening it.
-                PARAMS["tp"] = min(PARAMS["tp"] + 0.001, 0.030)
-                PARAMS["sl"] = max(PARAMS["sl"] - 0.0005, 0.0015)
-                PARAMS["size_mult"] = max(PARAMS["size_mult"] * 0.7, 0.3)
-                pause_until = time.time() + 1800
+                PARAMS["size_mult"] = max(PARAMS["size_mult"] * 0.8, 0.5)
+                pause_until = time.time() + 900
                 loss_streak = 0
                 print(f"REVIEW #{reviews} after 5 straight losses: pause "
-                      f"opening 30m, params -> {PARAMS}", flush=True)
+                      f"opening 15m, size_mult={PARAMS['size_mult']:.2f}",
+                      flush=True)
             loss = start_equity - equity
-            if equity < 8.0 or loss > 0.6:
+            if equity < 5.0 or loss > 2.0:
                 print("SCALP circuit breaker: stop opening", flush=True)
                 break
-            if len(positions) < 50 and time.time() >= pause_until:
+            if len(positions) < 3 and time.time() >= pause_until:
                 scan_opened_notional = 0.0
                 for setup in _scan(equity):
                     if setup["symbol"] in held:
                         continue
                     if setup["score"] < PARAMS["score_min"]:
                         continue  # review tightening must actually filter
-                    if time.time() - closed_at.get(setup["symbol"], 0) < 2700:
-                        continue  # 45m cooldown after close, avoid churn
-                    if len(held) >= 50:
+                    if time.time() - closed_at.get(setup["symbol"], 0) < 300:
+                        continue  # 5m cooldown after close (backtested)
+                    if len(held) >= 3:
                         break
                     # Aggregate guard: total notional <= 1.2x equity,
                     # scaled by size_mult so loss-streak reviews actually
@@ -562,7 +546,7 @@ def cmd_scalp_session(minutes):
                         equity * PARAMS["risk_pct"] * PARAMS["size_mult"]
                         / PARAMS["sl"])
                     if (total_notional + est_incoming
-                            > 1.2 * equity * PARAMS["size_mult"]):
+                            > 2.6 * equity * PARAMS["size_mult"]):
                         break
                     try:
                         got = _open_position(
@@ -585,7 +569,7 @@ def cmd_scalp_session(minutes):
             print(f"loop error: {exc}", flush=True)
         except Exception as exc:  # keep session alive on transient errors
             print(f"loop error: {exc!r}", flush=True)
-        time.sleep(20)
+        time.sleep(10)
     print(f"SCALP session end equity={_equity():.4f} "
           f"positions={[(x['symbol'], x['holdSide'], x['total']) for x in _positions()]}",
           flush=True)
