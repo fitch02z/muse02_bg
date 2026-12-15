@@ -444,6 +444,7 @@ def cmd_scalp_session(minutes):
           flush=True)
     opened = {}
     last_seen = {}
+    loss_streak = 0
     closed_at = {}  # symbol -> time its position closed; 45m re-entry cooldown
     # Seed the cooldown from exchange history so it survives session
     # restarts (in-memory only state let NEAR re-open 14m after a stop-out
@@ -467,9 +468,20 @@ def cmd_scalp_session(minutes):
         if closed_at:
             print(f"cooldown seeded from history: {sorted(closed_at)}",
                   flush=True)
+        # Seed the loss streak too: it used to reset to 0 on every session
+        # restart, so the 5-loss review could never trigger across sessions
+        # (2026-12-15 streak reached 4, then the guardian restarted).
+        for row in sorted(rows, key=lambda r: int(r.get("utime", 0)),
+                          reverse=True):
+            if float(row.get("netProfit", 0)) < 0:
+                loss_streak += 1
+            else:
+                break
+        if loss_streak:
+            print(f"loss streak seeded from history: {loss_streak}",
+                  flush=True)
     except Exception as exc:
         print(f"cooldown seed failed (continuing): {exc!r}", flush=True)
-    loss_streak = 0
     pause_until = 0
     reviews = 0
     while time.time() < deadline:
@@ -513,6 +525,7 @@ def cmd_scalp_session(minutes):
                 print("SCALP circuit breaker: stop opening", flush=True)
                 break
             if len(positions) < 50 and time.time() >= pause_until:
+                scan_opened_notional = 0.0
                 for setup in _scan(equity):
                     if setup["symbol"] in held:
                         continue
@@ -522,13 +535,21 @@ def cmd_scalp_session(minutes):
                         continue  # 45m cooldown after close, avoid churn
                     if len(held) >= 50:
                         break
-                    # margin guard: total notional <= 12x equity, scaled
-                    # by size_mult so loss-streak reviews actually de-risk
-                    # (per-trade size is floored by venue minimum).
+                    # Aggregate guard: total notional <= 1.2x equity,
+                    # scaled by size_mult so loss-streak reviews actually
+                    # de-risk. Per-trade size is floored by the venue
+                    # minimum (~0.65x equity per position at ~8.4U) and
+                    # the BTC regime filter makes all positions
+                    # same-direction/correlated, so the old 12x cap never
+                    # bound: 2026-12-15 three shorts stopped out together
+                    # for -0.344U with fills beyond the 1.2% SL. 1.2x
+                    # allows about two floor-sized positions. Include
+                    # this scan's opens: `positions` is a stale snapshot
+                    # inside the setup loop.
                     total_notional = sum(
                         float(x["total"]) * float(x.get("markPrice") or 0)
-                        for x in positions)
-                    if total_notional > 12 * equity * PARAMS["size_mult"]:
+                        for x in positions) + scan_opened_notional
+                    if total_notional > 1.2 * equity * PARAMS["size_mult"]:
                         break
                     try:
                         got = _open_position(
@@ -541,6 +562,8 @@ def cmd_scalp_session(minutes):
                     if got:
                         held.add(setup["symbol"])
                         opened[setup["symbol"]] = got
+                        scan_opened_notional += (
+                            float(got["qty"]) * got["price"])
                         print(f"OPEN {got['symbol']} dir={got['direction']} "
                               f"qty={got['qty']} px={got['price']:.6g} "
                               f"tp={got['tp']:.6g} sl={got['sl']:.6g} "
