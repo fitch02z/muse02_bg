@@ -410,13 +410,13 @@ def _open_position(sym, direction, equity):
 def _close_position(pos):
     """Market-close a hedge-mode demo position.
 
-    Bitget classic hedge mode: close long = sell+close, close short =
-    buy+close. The v5 original had this inverted (never exercised: the
-    120m time stop had not fired). If the primary side is rejected, try
-    the opposite side once -- tradeSide=close cannot open a position, so
-    the fallback is safe and self-corrects if the convention differs.
+    Bitget classic hedge mode: side is the POSITION direction, so
+    close long = buy+close, close short = sell+close (verified live
+    2026-12-16: sell+close on an AVAX long returned 22002 no position,
+    buy+close succeeded). request() raises SystemExit on HTTP errors,
+    so catch per attempt or the fallback never runs.
     """
-    primary = "sell" if pos.get("holdSide") == "long" else "buy"
+    primary = "buy" if pos.get("holdSide") == "long" else "sell"
     for side in (primary, "buy" if primary == "sell" else "sell"):
         payload = {
             "symbol": pos["symbol"], "productType": "USDT-FUTURES",
@@ -426,12 +426,17 @@ def _close_position(pos):
             "tradeSide": "close", "orderType": "market",
             "clientOid": f"scalp-{uuid.uuid4().hex[:20]}",
         }
-        res = request("POST", "/api/v2/mix/order/place-order", payload,
-                      demo=True)
+        try:
+            res = request("POST", "/api/v2/mix/order/place-order", payload,
+                          demo=True)
+        except BaseException as exc:  # request() raises SystemExit
+            print(f"close {pos['symbol']} side={side} failed: {exc}",
+                  flush=True)
+            continue
         print(f"close {pos['symbol']} side={side} res={res}", flush=True)
         if str(res.get("code")) == "00000":
             return res
-    return res
+    return None
 
 
 def cmd_scalp_session(minutes):
@@ -607,6 +612,20 @@ def cmd_scalp_session(minutes):
                               f"qty={got['qty']} px={got['price']:.6g} "
                               f"tp={got['tp']:.6g} sl={got['sl']:.6g} "
                               f"score={setup['score']:.2f}", flush=True)
+                        # Measure quote-vs-fill slippage: first v5 trade
+                        # (AVAX 2026-12-16) filled +0.87% vs the demo
+                        # quote, putting preset TP below the fill.
+                        try:
+                            time.sleep(2)
+                            for x in _positions():
+                                if x["symbol"] == got["symbol"]:
+                                    fill = float(x["openPriceAvg"])
+                                    print(f"FILL {got['symbol']} "
+                                          f"fill={fill:.6g} "
+                                          f"slip={(fill / got['price'] - 1) * got['direction'] * 100:.3f}%",
+                                          flush=True)
+                        except Exception as exc:
+                            print(f"fill check failed: {exc!r}", flush=True)
         except SystemExit as exc:
             print(f"loop error: {exc}", flush=True)
         except Exception as exc:  # keep session alive on transient errors
