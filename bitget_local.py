@@ -443,18 +443,9 @@ def cmd_scalp_session(minutes):
         if closed_at:
             print(f"cooldown seeded from history: {sorted(closed_at)}",
                   flush=True)
-        # Seed the loss streak too: it used to reset to 0 on every session
-        # restart, so the 5-loss review could never trigger across sessions
-        # (2026-12-15 streak reached 4, then the guardian restarted).
-        for row in sorted(rows, key=lambda r: int(r.get("utime", 0)),
-                          reverse=True):
-            if float(row.get("netProfit", 0)) < 0:
-                loss_streak += 1
-            else:
-                break
-        if loss_streak:
-            print(f"loss streak seeded from history: {loss_streak}",
-                  flush=True)
+        # v5: do not seed the loss streak from history -- it made every
+        # restart open with a review pause. Review counts in-session
+        # losses only; hourly summary reviews the cumulative record.
     except Exception as exc:
         print(f"cooldown seed failed (continuing): {exc!r}", flush=True)
     pause_until = 0
