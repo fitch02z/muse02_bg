@@ -127,17 +127,29 @@ def cmd_futures_positions(args):
 
 
 def cmd_history(args):
-    """Recent fills + history positions (read-only)."""
-    print("=== fills ===")
-    print_json(request(
+    """Recent closed positions, compact one-line rows (read-only).
+
+    Full JSON for 50 rows overflowed the workflow log tail the hourly
+    summary reads, hiding the newest closes; print newest 20 compactly.
+    """
+    d = request(
         "GET",
-        "/api/v2/mix/order/fills?productType=USDT-FUTURES&limit=50",
-        demo=args.demo))
-    print("=== history positions ===")
-    print_json(request(
-        "GET",
-        "/api/v2/mix/position/history-position?productType=USDT-FUTURES&limit=50",
-        demo=args.demo))
+        "/api/v2/mix/position/history-position"
+        "?productType=USDT-FUTURES&limit=50",
+        demo=args.demo)
+    data = d.get("data", {})
+    rows = data.get("list", []) if isinstance(data, dict) else data
+    rows = sorted(rows, key=lambda r: int(r.get("utime", 0)), reverse=True)
+    print(f"=== history positions (newest {min(len(rows), 20)} of "
+          f"{len(rows)}) ===")
+    for r in rows[:20]:
+        ts = time.strftime("%m-%d %H:%M",
+                           time.localtime(int(r.get("utime", 0)) / 1000))
+        print(f"{ts} {r.get('symbol')} {r.get('holdSide')} "
+              f"qty={r.get('closeTotalPos')} open={r.get('openAvgPrice')} "
+              f"close={r.get('closeAvgPrice')} pnl={r.get('pnl')} "
+              f"net={r.get('netProfit')} "
+              f"fees={r.get('openFee')}/{r.get('closeFee')}")
 
 
 def cmd_futures_order(args):
@@ -396,17 +408,30 @@ def _open_position(sym, direction, equity):
 
 
 def _close_position(pos):
-    """Market-close a hedge-mode demo position (time stop)."""
-    payload = {
-        "symbol": pos["symbol"], "productType": "USDT-FUTURES",
-        "marginMode": "crossed", "marginCoin": "USDT",
-        "size": str(pos["total"]),
-        "side": "buy" if pos.get("holdSide") == "long" else "sell",
-        "tradeSide": "close", "orderType": "market",
-        "clientOid": f"scalp-{uuid.uuid4().hex[:20]}",
-    }
-    return request("POST", "/api/v2/mix/order/place-order", payload,
-                   demo=True)
+    """Market-close a hedge-mode demo position.
+
+    Bitget classic hedge mode: close long = sell+close, close short =
+    buy+close. The v5 original had this inverted (never exercised: the
+    120m time stop had not fired). If the primary side is rejected, try
+    the opposite side once -- tradeSide=close cannot open a position, so
+    the fallback is safe and self-corrects if the convention differs.
+    """
+    primary = "sell" if pos.get("holdSide") == "long" else "buy"
+    for side in (primary, "buy" if primary == "sell" else "sell"):
+        payload = {
+            "symbol": pos["symbol"], "productType": "USDT-FUTURES",
+            "marginMode": "crossed", "marginCoin": "USDT",
+            "size": str(pos["total"]),
+            "side": side,
+            "tradeSide": "close", "orderType": "market",
+            "clientOid": f"scalp-{uuid.uuid4().hex[:20]}",
+        }
+        res = request("POST", "/api/v2/mix/order/place-order", payload,
+                      demo=True)
+        print(f"close {pos['symbol']} side={side} res={res}", flush=True)
+        if str(res.get("code")) == "00000":
+            return res
+    return res
 
 
 def cmd_scalp_session(minutes):
@@ -449,6 +474,7 @@ def cmd_scalp_session(minutes):
     except Exception as exc:
         print(f"cooldown seed failed (continuing): {exc!r}", flush=True)
     pause_until = 0
+    soft_close_at = {}
     reviews = 0
     while time.time() < deadline:
         try:
@@ -478,6 +504,31 @@ def cmd_scalp_session(minutes):
             for sym in list(first_seen):
                 if sym not in held:
                     del first_seen[sym]
+            # Software TP/SL backup anchored to the FILL price. Preset
+            # TP/SL anchor to the pre-order demo quote; on 2026-12-16
+            # 01:11 an AVAX long sat at -0.92% vs fill (SL is -0.4%)
+            # still open, so the preset either anchored far from the
+            # fill or did not trigger. Close at 0.1% beyond the preset
+            # levels so a working preset still exits first; throttle
+            # retries to once a minute per symbol.
+            for x in positions:
+                try:
+                    notional = float(x["total"]) * float(x["openPriceAvg"])
+                    pnl_pct = float(x.get("unrealizedPL", 0)) / notional
+                except Exception:
+                    continue
+                if pnl_pct <= -(PARAMS["sl"] + 0.001) or \
+                        pnl_pct >= PARAMS["tp"] + 0.001:
+                    if time.time() - soft_close_at.get(x["symbol"], 0) < 60:
+                        continue
+                    soft_close_at[x["symbol"]] = time.time()
+                    try:
+                        _close_position(x)
+                        print(f"SOFT-CLOSE {x['symbol']} "
+                              f"pnl_pct={pnl_pct:.4f}", flush=True)
+                    except Exception as exc:
+                        print(f"soft-close failed {x['symbol']}: {exc!r}",
+                              flush=True)
             # 120m time stop (backtested maxhold)
             for x in positions:
                 if time.time() - first_seen.get(x["symbol"], time.time()) > 7200:
