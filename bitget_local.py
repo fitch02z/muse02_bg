@@ -542,14 +542,27 @@ def cmd_scalp_session(minutes):
                     # the BTC regime filter makes all positions
                     # same-direction/correlated, so the old 12x cap never
                     # bound: 2026-12-15 three shorts stopped out together
-                    # for -0.344U with fills beyond the 1.2% SL. 1.2x
-                    # allows about two floor-sized positions. Include
-                    # this scan's opens: `positions` is a stale snapshot
-                    # inside the setup loop.
+                    # for -0.344U with fills beyond the 1.2% SL. At
+                    # ~8.2U equity the 1.2x cap with the incoming
+                    # position counted allows one floor-sized position
+                    # at a time. Include this scan's opens: `positions`
+                    # is a stale snapshot inside the setup loop.
                     total_notional = sum(
                         float(x["total"]) * float(x.get("markPrice") or 0)
                         for x in positions) + scan_opened_notional
-                    if total_notional > 1.2 * equity * PARAMS["size_mult"]:
+                    # Include the incoming position's estimated notional:
+                    # checking only the existing total let a second
+                    # floor-sized position open on top of the first
+                    # (2026-12-15 23:00 PEPE+HYPE longs, combined
+                    # ~11.3U = 1.38x equity, both stopped out within
+                    # 8 minutes for -0.156U). Floor notional is
+                    # minTradeUSDT 5 x 1.15 = 5.75U for most symbols.
+                    est_incoming = max(
+                        5.75,
+                        equity * PARAMS["risk_pct"] * PARAMS["size_mult"]
+                        / PARAMS["sl"])
+                    if (total_notional + est_incoming
+                            > 1.2 * equity * PARAMS["size_mult"]):
                         break
                     try:
                         got = _open_position(
