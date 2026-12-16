@@ -624,7 +624,20 @@ def cmd_scalp_session(minutes):
             if equity < 5.0 or loss > 2.0:
                 print("SCALP circuit breaker: stop opening", flush=True)
                 break
-            if len(positions) < 3 and time.time() >= pause_until:
+            # v5.3.1 (2026-12-17 04:11 review, live 0/4 -0.314U in
+            # ~2h): backtests were single-position sequential
+            # (~10/day) but live allowed 3 concurrent, so deviation
+            # signals clustered into correlated same-direction
+            # positions (ADA/BTC/LTC shorts all stopped out within
+            # ~80m, -0.27U). Fresh demo 1m re-backtest
+            # (hidden_files/v53_review_0411.py, 17x12000 to
+            # 12-16 20:14Z, tiered slip): maxpos3 = 23.9/d,
+            # -0.022%/trade, worst 60m close cluster -4.43% nominal
+            # sum; maxpos1 = 10.8/d, +0.001%/trade (edge decayed
+            # from +0.095, halves +0.052/-0.049), worst cluster
+            # -2.54%. Cap concurrency at 1 to match the backtested
+            # model; signal/TP/SL unchanged.
+            if len(positions) < 1 and time.time() >= pause_until:
                 scan_opened_notional = 0.0
                 for setup in _scan(equity):
                     if setup["symbol"] in held:
@@ -633,7 +646,7 @@ def cmd_scalp_session(minutes):
                         continue  # review tightening must actually filter
                     if time.time() - closed_at.get(setup["symbol"], 0) < 300:
                         continue  # 5m cooldown after close (backtested)
-                    if len(held) >= 3:
+                    if len(held) >= 1:
                         break
                     # Aggregate guard: total notional <= 1.2x equity,
                     # scaled by size_mult so loss-streak reviews actually
