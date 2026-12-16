@@ -389,19 +389,20 @@ def _scan(equity):
             if len(c) < 60 or c[-1] <= 0:
                 return None
             dev = c[-1] / _ema(c, 21)[-1] - 1
-            # v5.2 dual signal (2026-12-16 backtest, hidden_files/
-            # v52_bt.py): big leg dev>=1.0% all symbols TP2.0/SL1.0;
-            # small leg 0.6-1.0% only ultra-narrow-spread symbols
-            # (BTC/ETH/SOL/BCH/TRX, demo spread <=0.10% at test time)
-            # TP1.0/SL0.5. 8.3->10.2 trades/day, +0.128%/trade at
-            # tiered slippage, +0.085% at measured half-spread, still
-            # negative under stress slippage -- fragile, grid-picked.
-            # Wider small-leg variants and RSI2 tested negative.
-            if abs(dev) >= 0.010:
+            # v5.3 single signal (2026-12-17 02:11 review after 5
+            # straight losses; hidden_files/v52_review_1217.py, fresh
+            # demo 1m 17x12000 to 2026-12-16 18:13Z, tiered slip
+            # narrow 0.05/wide 0.25 %/side, fee 0.12% RT): v5.2 dual
+            # decayed to -0.043%/trade (halves +0.042/-0.126); small
+            # leg -0.157%/trade in backtest (n=26, both halves neg)
+            # and -0.082U live over 4 trades, so the small leg is
+            # removed. Threshold sweep at TP2.0/SL1.0 shows a plateau
+            # dev 0.80-0.90% positive (+0.050..+0.102%/trade, ~9-10/d);
+            # 0.85% picked mid-plateau: +0.095%/trade, halves
+            # +0.042/+0.148, stress slip -0.036% (vs dual -0.182%).
+            # Still fragile / demo-only edge.
+            if abs(dev) >= 0.0085:
                 leg, tp, sl, max_spread = "big", 0.020, 0.010, 0.0045
-            elif abs(dev) >= 0.006 and sym in (
-                    "BTCUSDT", "ETHUSDT", "SOLUSDT", "BCHUSDT", "TRXUSDT"):
-                leg, tp, sl, max_spread = "small", 0.010, 0.005, 0.0015
             else:
                 return None
             return {"symbol": sym, "direction": -1 if dev > 0 else 1,
