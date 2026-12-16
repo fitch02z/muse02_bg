@@ -389,10 +389,24 @@ def _scan(equity):
             if len(c) < 60 or c[-1] <= 0:
                 return None
             dev = c[-1] / _ema(c, 21)[-1] - 1
-            if abs(dev) < 0.010:
+            # v5.2 dual signal (2026-12-16 backtest, hidden_files/
+            # v52_bt.py): big leg dev>=1.0% all symbols TP2.0/SL1.0;
+            # small leg 0.6-1.0% only ultra-narrow-spread symbols
+            # (BTC/ETH/SOL/BCH/TRX, demo spread <=0.10% at test time)
+            # TP1.0/SL0.5. 8.3->10.2 trades/day, +0.128%/trade at
+            # tiered slippage, +0.085% at measured half-spread, still
+            # negative under stress slippage -- fragile, grid-picked.
+            # Wider small-leg variants and RSI2 tested negative.
+            if abs(dev) >= 0.010:
+                leg, tp, sl, max_spread = "big", 0.020, 0.010, 0.0045
+            elif abs(dev) >= 0.006 and sym in (
+                    "BTCUSDT", "ETHUSDT", "SOLUSDT", "BCHUSDT", "TRXUSDT"):
+                leg, tp, sl, max_spread = "small", 0.010, 0.005, 0.0015
+            else:
                 return None
             return {"symbol": sym, "direction": -1 if dev > 0 else 1,
-                    "score": abs(dev) * 100}
+                    "score": abs(dev) * 100, "leg": leg, "tp": tp,
+                    "sl": sl, "max_spread": max_spread}
         except Exception:
             return None
     with ThreadPoolExecutor(max_workers=17) as ex:
@@ -400,7 +414,7 @@ def _scan(equity):
     setups.sort(key=lambda x: x["score"], reverse=True)
     return setups
 
-def _open_position(sym, direction, equity):
+def _open_position(sym, direction, equity, tp_pct=None, sl_pct=None, max_spread=None):
     spec = _public(
         f"/api/v2/mix/market/contracts?productType=USDT-FUTURES&symbol={sym}"
     )["data"][0]
@@ -408,6 +422,15 @@ def _open_position(sym, direction, equity):
     min_usdt = float(spec["minTradeUSDT"])
     bid, ask, _last = _demo_quote(sym)
     price = ask if direction > 0 else bid
+    # Real-time spread gate (v5.2): demo spreads are time-varying
+    # (0.7-2.1% during v5 losses vs <=0.57% at v5.2 backtest), so a
+    # static symbol list cannot bound crossing cost.
+    if max_spread and bid > 0 and (ask - bid) / bid > max_spread:
+        print(f"skip {sym}: demo spread {(ask - bid) / bid:.3%} "
+              f"> {max_spread:.3%} gate", flush=True)
+        return None
+    tp_pct = tp_pct or PARAMS["tp"]
+    sl_pct = sl_pct or PARAMS["sl"]
     # v5 trades the demo price process itself; TP/SL anchor to the
     # executable side of the demo book (v5.1: lastPr anchoring put the
     # preset levels inside the 0.7-2.1% demo spread). Demo/live
@@ -416,14 +439,14 @@ def _open_position(sym, direction, equity):
     # Floor is the venue minimum order; at ~8.7U equity it overrides the
     # 0.25% risk budget (DOGE 2026-12-13 SL cost 0.83% of equity), so keep
     # the buffer over the minimum small: 1.15x instead of 1.3x.
-    notional = max(min_usdt * 1.15, min(risk_amt / PARAMS["sl"], equity * 1.2))
+    notional = max(min_usdt * 1.15, min(risk_amt / sl_pct, equity * 1.2))
     qty = int((notional / price) / step) * step
     if qty <= 0:
         return None
     dec = len(str(step).split(".")[1]) if "." in str(step) else 0
     qty_s = f"{qty:.{dec}f}"
-    tp = price * (1 + direction * PARAMS["tp"])
-    sl = price * (1 - direction * PARAMS["sl"])
+    tp = price * (1 + direction * tp_pct)
+    sl = price * (1 - direction * sl_pct)
     payload = {
         "symbol": sym, "productType": "USDT-FUTURES",
         "marginMode": "crossed", "marginCoin": "USDT",
@@ -628,7 +651,9 @@ def cmd_scalp_session(minutes):
                         break
                     try:
                         got = _open_position(
-                            setup["symbol"], setup["direction"], equity)
+                            setup["symbol"], setup["direction"], equity,
+                            setup.get("tp"), setup.get("sl"),
+                            setup.get("max_spread"))
                     except Exception as exc:
                         print(f"open failed {setup['symbol']}: {exc!r}",
                               flush=True)
@@ -642,7 +667,8 @@ def cmd_scalp_session(minutes):
                         print(f"OPEN {got['symbol']} dir={got['direction']} "
                               f"qty={got['qty']} px={got['price']:.6g} "
                               f"tp={got['tp']:.6g} sl={got['sl']:.6g} "
-                              f"score={setup['score']:.2f}", flush=True)
+                              f"score={setup['score']:.2f} "
+                              f"leg={setup.get('leg', 'big')}", flush=True)
                         # Measure quote-vs-fill slippage: first v5 trade
                         # (AVAX 2026-12-16) filled +0.87% vs the demo
                         # quote, putting preset TP below the fill.
