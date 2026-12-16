@@ -441,6 +441,20 @@ def _open_position(sym, direction, equity, tp_pct=None, sl_pct=None, max_spread=
     # the buffer over the minimum small: 1.15x instead of 1.3x.
     notional = max(min_usdt * 1.15, min(risk_amt / sl_pct, equity * 1.2))
     qty = int((notional / price) / step) * step
+    # Flooring to a coarse size step can drop nominal below the venue
+    # minimum (2026-12-16 21:45 NEAR big-leg signal: 2 x 2.20 = 4.4U
+    # < 5U minimum, order rejected and symbol blacklisted for the
+    # session; BTC/ETH/BNB/LINK/LTC/UNI had the same defect at ~7.8U
+    # equity). Round UP to the smallest step quantity that clears the
+    # minimum, but never past the single-position 1.2x equity cap
+    # (ETH 0.01 step = ~13.7U nominal stays skipped at this equity).
+    if qty * price < min_usdt:
+        import math
+        qty = math.ceil((min_usdt / price) / step) * step
+        if qty * price > equity * 1.2:
+            print(f"skip {sym}: min-step nominal {qty * price:.2f}U "
+                  f"> 1.2x equity cap", flush=True)
+            return None
     if qty <= 0:
         return None
     dec = len(str(step).split(".")[1]) if "." in str(step) else 0
