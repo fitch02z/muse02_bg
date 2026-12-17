@@ -418,7 +418,7 @@ def _scan(equity):
             # decaying (thirds +0.615/-0.069/-0.165 on narrow):
             # next 10 trades net negative or another 5-loss streak
             # -> pause and redesign signal family.
-            if abs(dev) >= 0.0040:
+            if abs(dev) >= 0.0035:
                 leg, tp, sl, max_spread = "hf", 0.006, 0.003, 0.0025  # v5.4 HF >=10 trades/hour
             else:
                 return None
