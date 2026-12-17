@@ -378,10 +378,14 @@ def _scan(equity):
     bid/ask instead of lastPr. Still demo-only edge; not for live.
     """
     from concurrent.futures import ThreadPoolExecutor
+    # v5.4.4: wide-spread symbols removed from scan universe
+    # (ADA/AVAX/DOT/NEAR/SHIB demo spreads 0.35-0.9% typical; the
+    # dynamic 0.25% gate passes them in brief narrow windows but
+    # fills/exits still overshoot -- live ADA 2 closes -0.058U this
+    # hour, backtest ev -0.217%/trade with ADA vs -0.130% without).
     universe = [
         "BTCUSDT", "ETHUSDT", "SOLUSDT", "XRPUSDT", "DOGEUSDT", "BNBUSDT",
-        "ADAUSDT", "LINKUSDT", "AVAXUSDT", "DOTUSDT", "LTCUSDT", "NEARUSDT",
-        "UNIUSDT", "BCHUSDT", "TRXUSDT", "CRVUSDT", "SHIBUSDT",
+        "LINKUSDT", "LTCUSDT", "UNIUSDT", "BCHUSDT", "TRXUSDT", "CRVUSDT",
     ]
     def probe(sym):
         try:
@@ -462,8 +466,25 @@ def _scan(equity):
             # -0.099, stress slip -0.221). Still negative after
             # costs; least-bad config with frequency buffer over
             # the >=10/h mandate. TP/SL/spread gate/cap unchanged.
-            if abs(dev) >= 0.0028:
-                leg, tp, sl, max_spread = "hf", 0.006, 0.003, 0.0025  # v5.4.3 HF >=10 trades/hour
+            # v5.4.4 (2026-12-17 22:11 hourly iteration,
+            # hidden_files/hf_v58_bt.py, fresh demo 1m 17x12000 to
+            # 14:26Z, exit-slip charged): live v5.4.3 hour hit the
+            # frequency target (13 closes + 3 open) but realised
+            # -0.261%/trade vs -0.121% backtest; fees 46% of net
+            # loss, one LTC gap -1.52% gross vs 0.3% SL. Web
+            # candidates all worse (Supertrend5x1.5 flip -0.346,
+            # Supertrend10x3 -0.303, Stoch5,3,3 hook90/10 -0.266,
+            # Stoch cross80/20 -0.292, BB %B fade -0.202/-0.186
+            # %/trade). Root cause layer: wide-spread symbols
+            # (ADA) admitted by the dynamic gate destroy ev
+            # (-0.217 with vs -0.130 without); cooldowns and
+            # TP/SL/hold variants all worse. dev0.28->0.24 +
+            # wide-spread universe cut: 11.1/h, 53% hours >=10,
+            # median hold 17m, wr33%, ev -0.139%/trade (h1 -0.165
+            # h2 -0.116, last24h -0.122). Still negative after
+            # costs; least-bad config meeting >=10/h mandate.
+            if abs(dev) >= 0.0024:
+                leg, tp, sl, max_spread = "hf", 0.006, 0.003, 0.0025  # v5.4.4 HF >=10 trades/hour
             else:
                 return None
             return {"symbol": sym, "direction": -1 if dev > 0 else 1,
