@@ -152,6 +152,80 @@ def cmd_history(args):
               f"fees={r.get('openFee')}/{r.get('closeFee')}")
 
 
+def cmd_flatten():
+    """Demo only: cancel all pending + plan (TP/SL) orders, market-close
+    every position, then verify flat and no pending orders remain."""
+    def safe(method, path, payload=None):
+        try:
+            res = request(method, path, payload, demo=True)
+        except BaseException as exc:
+            print(f"{method} {path} failed: {exc}", flush=True)
+            return {}
+        print(f"{method} {path} -> code={res.get('code')} msg={res.get('msg')}",
+              flush=True)
+        return res
+
+    # 1) Cancel all regular pending orders.
+    safe("POST", "/api/v2/mix/order/cancel-all-orders",
+         {"productType": "USDT-FUTURES", "marginCoin": "USDT"})
+    # 2) Cancel plan orders (normal_plan + profit_loss TP/SL).
+    for plan_type in ("normal_plan", "profit_loss", "track_plan"):
+        res = safe("GET", "/api/v2/mix/order/orders-plan-pending"
+                   f"?productType=USDT-FUTURES&planType={plan_type}")
+        rows = ((res.get("data") or {}).get("entrustedList") or [])
+        print(f"plan {plan_type} pending={len(rows)}", flush=True)
+        for row in rows:
+            safe("POST", "/api/v2/mix/order/cancel-plan-order", {
+                "orderId": row.get("orderId"),
+                "symbol": row.get("symbol"),
+                "productType": "USDT-FUTURES",
+                "marginCoin": "USDT",
+                "planType": plan_type,
+            })
+    # 3) Market-close every open position (hedge mode side mapping).
+    res = safe("GET", "/api/v2/mix/position/all-position"
+               "?productType=USDT-FUTURES&marginCoin=USDT")
+    for pos in (res.get("data") or []):
+        if float(pos.get("total") or 0) <= 0:
+            continue
+        side = "buy" if pos.get("holdSide") == "long" else "sell"
+        print(f"closing {pos['symbol']} {pos.get('holdSide')} "
+              f"qty={pos['total']}", flush=True)
+        safe("POST", "/api/v2/mix/order/place-order", {
+            "symbol": pos["symbol"], "productType": "USDT-FUTURES",
+            "marginMode": "crossed", "marginCoin": "USDT",
+            "size": str(pos["total"]), "side": side,
+            "tradeSide": "close", "orderType": "market",
+            "clientOid": f"flatten-{uuid.uuid4().hex[:20]}",
+        })
+    time.sleep(2)
+    # 4) Second cancel pass (preset TP/SL may surface after close) + verify.
+    safe("POST", "/api/v2/mix/order/cancel-all-orders",
+         {"productType": "USDT-FUTURES", "marginCoin": "USDT"})
+    res = safe("GET", "/api/v2/mix/position/all-position"
+               "?productType=USDT-FUTURES&marginCoin=USDT")
+    open_pos = [p for p in (res.get("data") or [])
+                if float(p.get("total") or 0) > 0]
+    print(f"VERIFY open_positions={len(open_pos)} "
+          f"{[(p['symbol'], p.get('holdSide'), p['total']) for p in open_pos]}",
+          flush=True)
+    res = safe("GET", "/api/v2/mix/order/orders-pending"
+               "?productType=USDT-FUTURES")
+    rows = ((res.get("data") or {}).get("entrustedList") or [])
+    print(f"VERIFY pending_orders={len(rows)}", flush=True)
+    for plan_type in ("normal_plan", "profit_loss", "track_plan"):
+        res = safe("GET", "/api/v2/mix/order/orders-plan-pending"
+                   f"?productType=USDT-FUTURES&planType={plan_type}")
+        rows = ((res.get("data") or {}).get("entrustedList") or [])
+        print(f"VERIFY plan_{plan_type}_pending={len(rows)}", flush=True)
+    res = safe("GET", "/api/v2/mix/account/accounts"
+               "?productType=USDT-FUTURES")
+    for acc in (res.get("data") or []):
+        print(f"VERIFY equity={acc.get('accountEquity')} "
+              f"available={acc.get('available')} "
+              f"unrealized={acc.get('unrealizedPL')}", flush=True)
+
+
 def cmd_futures_order(args):
     """Classic futures order. Hedge mode: side=buy is long, sell is short;
     tradeSide=open/close decides opening vs closing."""
@@ -184,6 +258,13 @@ def cmd_futures_order(args):
     if args.sl_price:
         payload["presetStopLossPrice"] = args.sl_price
 
+    if args.symbol.upper() == "FLATTEN":
+        if not args.demo:
+            raise SystemExit("FLATTEN is demo-only.")
+        if not args.execute or (args.confirm or "").strip() != "DEMO":
+            raise SystemExit("FLATTEN needs --execute --confirm DEMO.")
+        cmd_flatten()
+        return
     if args.symbol.upper() == "SCALP":
         if not args.demo:
             raise SystemExit("SCALP session is demo-only.")
