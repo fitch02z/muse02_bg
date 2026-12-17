@@ -383,9 +383,11 @@ def _scan(equity):
     # dynamic 0.25% gate passes them in brief narrow windows but
     # fills/exits still overshoot -- live ADA 2 closes -0.058U this
     # hour, backtest ev -0.217%/trade with ADA vs -0.130% without).
+    # v5.4.5: LINK/UNI/CRV also removed (demo spreads 2.14/0.32/
+    # 0.54% at 23:11 review; same narrow-window overshoot as ADA).
     universe = [
         "BTCUSDT", "ETHUSDT", "SOLUSDT", "XRPUSDT", "DOGEUSDT", "BNBUSDT",
-        "LINKUSDT", "LTCUSDT", "UNIUSDT", "BCHUSDT", "TRXUSDT", "CRVUSDT",
+        "LTCUSDT", "BCHUSDT", "TRXUSDT",
     ]
     def probe(sym):
         try:
@@ -483,8 +485,32 @@ def _scan(equity):
             # median hold 17m, wr33%, ev -0.139%/trade (h1 -0.165
             # h2 -0.116, last24h -0.122). Still negative after
             # costs; least-bad config meeting >=10/h mandate.
-            if abs(dev) >= 0.0024:
-                leg, tp, sl, max_spread = "hf", 0.006, 0.003, 0.0025  # v5.4.4 HF >=10 trades/hour
+            # v5.4.5 (2026-12-17 23:11 hourly iteration,
+            # hidden_files/hf_v59_bt.py + hf_v59b_bt.py, fresh demo
+            # 1m 17x12000 to 15:27Z, exit-slip charged): live
+            # v5.4.4 hour 20 closes 3 wins net -0.4328U
+            # (-0.382%/trade vs -0.139 backtest), fees 31% of net
+            # loss; loss cluster = repeated same-direction shorts
+            # re-entered into a rising tape (XRP x5, DOGE x4,
+            # SOL x3). Web candidates all worse (Connors RSI2
+            # trend-filtered fade -0.194, RSI2 fade -0.177..-0.183,
+            # VWAP240 fade -0.185..-0.190, VWAP trend -0.213
+            # %/trade). Anti-cluster filters (EMA200/slope trend
+            # filter, loss cooldown, symbol cooldown) all cut
+            # frequency below mandate without improving ev;
+            # max_same_dir4 is ev-neutral (8.53 vs 8.58/h at
+            # dev0.24) so kept as cluster guard. DOT/UNI re-added
+            # backtest ev -0.27/-0.35 (wide-spread slip), rejected;
+            # LINK/UNI/CRV dropped from scan for the same reason.
+            # Tradable universe at eq~6.33 is SOL/XRP/DOGE/BCH/TRX
+            # (sizing cap skips BTC/ETH/BNB/LTC): dev0.24 only
+            # 8.59/h ev -0.158; dev0.20 -> 10.56/h, 52% hours
+            # >=10, median hold 20m, wr30%, ev -0.162%/trade
+            # (h1 -0.174 h2 -0.151, last24h -0.133). Still
+            # negative after costs; least-bad config meeting
+            # >=10/h mandate. TP/SL/spread gate/cap unchanged.
+            if abs(dev) >= 0.0020:
+                leg, tp, sl, max_spread = "hf", 0.006, 0.003, 0.0025  # v5.4.5 HF >=10 trades/hour
             else:
                 return None
             return {"symbol": sym, "direction": -1 if dev > 0 else 1,
@@ -725,6 +751,7 @@ def cmd_scalp_session(minutes):
             # model; signal/TP/SL unchanged.
             if len(positions) < 9 and time.time() >= pause_until:
                 scan_opened_notional = 0.0
+                scan_opened_dirs = []
                 for setup in _scan(equity):
                     if setup["symbol"] in held:
                         continue
@@ -734,6 +761,15 @@ def cmd_scalp_session(minutes):
                         continue  # 5m cooldown after close (backtested)
                     if len(held) >= 9:
                         break
+                    # v5.4.5 same-direction cap 4 (ev-neutral in
+                    # backtest, bounds correlated cluster loss).
+                    same_dir = sum(
+                        1 for x in positions
+                        if (x["holdSide"] == "long")
+                        == (setup["direction"] > 0))
+                    same_dir += scan_opened_dirs.count(setup["direction"])
+                    if same_dir >= 4:
+                        continue
                     # Aggregate guard: total notional <= 1.2x equity,
                     # scaled by size_mult so loss-streak reviews actually
                     # de-risk. Per-trade size is floored by the venue
@@ -778,6 +814,7 @@ def cmd_scalp_session(minutes):
                         opened[setup["symbol"]] = got
                         scan_opened_notional += (
                             float(got["qty"]) * got["price"])
+                        scan_opened_dirs.append(setup["direction"])
                         print(f"OPEN {got['symbol']} dir={got['direction']} "
                               f"qty={got['qty']} px={got['price']:.6g} "
                               f"tp={got['tp']:.6g} sl={got['sl']:.6g} "
