@@ -428,8 +428,23 @@ def _scan(equity):
             # median hold 11m, ev -0.080%/trade (h1 -0.096/h2 -0.065)
             # vs v5.4 13.9/h ev -0.101. Still negative after costs;
             # least-bad config meeting >=10/h mandate.
-            if abs(dev) >= 0.0038:
-                leg, tp, sl, max_spread = "hf", 0.006, 0.003, 0.0025  # v5.4.1 HF >=10 trades/hour
+            # v5.4.2 (2026-12-17 20:11 hourly iteration,
+            # hidden_files/hf_v56_bt.py, fresh demo 1m 17x12000,
+            # exit-slip charged): live v5.4.1 hour only ~1 new open
+            # (narrow-sym dev>=0.38 signal-bars 12 vs all17 64 --
+            # dynamic spread gate + clustering; only ~41% of hours
+            # reach >=10 opens at dev0.38 despite 11.5/h average).
+            # Web candidates all far worse (Williams%R14+EMA20
+            # -0.261, WPR140+MACD -0.266, Keltner22+MACD -0.268,
+            # Donchian20 -0.264 %/trade; momentum families lose on
+            # the mean-reverting demo price process). Wider spread
+            # gate 0.35 also worse (-0.18). dev0.38->0.35 + time
+            # stop 60->20m: 13.9 trades/h, median hold 12m,
+            # ev -0.145%/trade exit-slip charged (last24h -0.121).
+            # Still negative after costs; least-bad config with a
+            # real frequency buffer over the >=10/h mandate.
+            if abs(dev) >= 0.0035:
+                leg, tp, sl, max_spread = "hf", 0.006, 0.003, 0.0025  # v5.4.2 HF >=10 trades/hour
             else:
                 return None
             return {"symbol": sym, "direction": -1 if dev > 0 else 1,
@@ -622,8 +637,8 @@ def cmd_scalp_session(minutes):
                     pnl_pct = float(x.get("unrealizedPL", 0)) / notional
                 except Exception:
                     continue
-                if pnl_pct <= -(PARAMS["sl"] + 0.001) or \
-                        pnl_pct >= PARAMS["tp"] + 0.001:
+                if pnl_pct <= -(PARAMS["sl"] + 0.0005) or \
+                        pnl_pct >= PARAMS["tp"] + 0.0005:
                     if time.time() - soft_close_at.get(x["symbol"], 0) < 60:
                         continue
                     soft_close_at[x["symbol"]] = time.time()
@@ -636,7 +651,7 @@ def cmd_scalp_session(minutes):
                               flush=True)
             # 120m time stop (backtested maxhold)
             for x in positions:
-                if time.time() - first_seen.get(x["symbol"], time.time()) > 3600:  # v5.4.1 60m time stop
+                if time.time() - first_seen.get(x["symbol"], time.time()) > 1200:  # v5.4.2 20m time stop
                     try:
                         _close_position(x)
                         print(f"TIME-STOP close {x['symbol']}", flush=True)
@@ -746,7 +761,7 @@ def cmd_scalp_session(minutes):
             print(f"loop error: {exc}", flush=True)
         except Exception as exc:  # keep session alive on transient errors
             print(f"loop error: {exc!r}", flush=True)
-        time.sleep(10)
+        time.sleep(5)
     print(f"SCALP session end equity={_equity():.4f} "
           f"positions={[(x['symbol'], x['holdSide'], x['total']) for x in _positions()]}",
           flush=True)
