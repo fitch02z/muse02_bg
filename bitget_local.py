@@ -443,8 +443,27 @@ def _scan(equity):
             # ev -0.145%/trade exit-slip charged (last24h -0.121).
             # Still negative after costs; least-bad config with a
             # real frequency buffer over the >=10/h mandate.
-            if abs(dev) >= 0.0035:
-                leg, tp, sl, max_spread = "hf", 0.006, 0.003, 0.0025  # v5.4.2 HF >=10 trades/hour
+            # v5.4.3 (2026-12-17 21:11 hourly iteration,
+            # hidden_files/hf_v57_bt.py, fresh demo 1m 17x12000 to
+            # 13:14Z, exit-slip charged): live v5.4.2 hour only 2
+            # closes. Root cause is the sizing layer, not polling:
+            # at equity ~6.99 the 1.2x single-position cap (8.39U)
+            # skips BTC (step nominal 9.11U), ETH (14.44U), BNB
+            # (8.73U) and LTC (8.55U) despite narrow spreads, so the
+            # tradable narrow universe is 7 symbols, not 11, and
+            # dev0.35 on that universe backtests only 7.41/h with
+            # 28% of hours >=10 opens. Web candidates all worse
+            # (CCI20 cross100 momentum -0.263, CCI fade100 -0.177,
+            # EMA20 pullback reversal -0.225, ATR breakout -0.260
+            # %/trade; momentum families lose on the mean-reverting
+            # demo price process). dev0.35->0.28 on tradable-only
+            # universe: 13.9/h, 63% hours >=10, median hold 16m,
+            # wr36%, ev -0.121%/trade (h1 -0.144/h2 -0.099, last24h
+            # -0.099, stress slip -0.221). Still negative after
+            # costs; least-bad config with frequency buffer over
+            # the >=10/h mandate. TP/SL/spread gate/cap unchanged.
+            if abs(dev) >= 0.0028:
+                leg, tp, sl, max_spread = "hf", 0.006, 0.003, 0.0025  # v5.4.3 HF >=10 trades/hour
             else:
                 return None
             return {"symbol": sym, "direction": -1 if dev > 0 else 1,
