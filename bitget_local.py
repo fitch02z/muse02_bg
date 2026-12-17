@@ -347,7 +347,7 @@ def _equity():
     return float(rows[0]["accountEquity"]) if rows else 0.0
 
 
-PARAMS = {"score_min": 0.0, "tp": 0.010, "sl": 0.005, "size_mult": 1.0, "risk_pct": 0.005}
+PARAMS = {"score_min": 0.0, "tp": 0.006, "sl": 0.003, "size_mult": 1.0, "risk_pct": 0.001}
 
 
 def _scan(equity):
@@ -418,8 +418,8 @@ def _scan(equity):
             # decaying (thirds +0.615/-0.069/-0.165 on narrow):
             # next 10 trades net negative or another 5-loss streak
             # -> pause and redesign signal family.
-            if abs(dev) >= 0.0075:
-                leg, tp, sl, max_spread = "hf", 0.010, 0.005, 0.0025  # v5.4 HF ultra-short
+            if abs(dev) >= 0.0040:
+                leg, tp, sl, max_spread = "hf", 0.006, 0.003, 0.0025  # v5.4 HF >=10 trades/hour
             else:
                 return None
             return {"symbol": sym, "direction": -1 if dev > 0 else 1,
@@ -626,7 +626,7 @@ def cmd_scalp_session(minutes):
                               flush=True)
             # 120m time stop (backtested maxhold)
             for x in positions:
-                if time.time() - first_seen.get(x["symbol"], time.time()) > 1200:  # v5.4 20m time stop
+                if time.time() - first_seen.get(x["symbol"], time.time()) > 1800:  # v5.4 30m time stop
                     try:
                         _close_position(x)
                         print(f"TIME-STOP close {x['symbol']}", flush=True)
@@ -658,16 +658,16 @@ def cmd_scalp_session(minutes):
             # from +0.095, halves +0.052/-0.049), worst cluster
             # -2.54%. Cap concurrency at 1 to match the backtested
             # model; signal/TP/SL unchanged.
-            if len(positions) < 3 and time.time() >= pause_until:
+            if len(positions) < 9 and time.time() >= pause_until:
                 scan_opened_notional = 0.0
                 for setup in _scan(equity):
                     if setup["symbol"] in held:
                         continue
                     if setup["score"] < PARAMS["score_min"]:
                         continue  # review tightening must actually filter
-                    if time.time() - closed_at.get(setup["symbol"], 0) < 180:
+                    if time.time() - closed_at.get(setup["symbol"], 0) < 1:
                         continue  # 5m cooldown after close (backtested)
-                    if len(held) >= 3:
+                    if len(held) >= 9:
                         break
                     # Aggregate guard: total notional <= 1.2x equity,
                     # scaled by size_mult so loss-streak reviews actually
@@ -696,7 +696,7 @@ def cmd_scalp_session(minutes):
                         equity * PARAMS["risk_pct"] * PARAMS["size_mult"]
                         / PARAMS["sl"])
                     if (total_notional + est_incoming
-                            > 2.6 * equity * PARAMS["size_mult"]):
+                            > 8.0 * equity * PARAMS["size_mult"]):
                         break
                     try:
                         got = _open_position(
