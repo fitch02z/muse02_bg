@@ -401,8 +401,25 @@ def _scan(equity):
             # 0.85% picked mid-plateau: +0.095%/trade, halves
             # +0.042/+0.148, stress slip -0.036% (vs dual -0.182%).
             # Still fragile / demo-only edge.
+            # v5.3.2 (2026-12-17 11:11 review, 5 straight losses
+            # ADA/BTC/LTC/NEAR/LINK all shorts, v5.3 live 0/6
+            # -0.459U; hidden_files/v531_review_1111.py, fresh demo
+            # 1m 17x12000 to 2026-12-17 03:13Z, tiered slip, fee
+            # 0.12% RT): base dev>=0.85 TP2/SL1 decayed to
+            # -0.038%/trade (halves +0.077/-0.152, last24h -0.291%
+            # n=12); threshold/TP-SL/BTC-filter variants all worse
+            # or negative in 2nd half. Only spread restriction
+            # helps: gate-proxy <=0.25% universe +0.127%/trade
+            # (halves +0.335/-0.081, ~6.5/d) vs <=0.35% -0.227%.
+            # Wide-spread symbols' crossing cost eats the fade
+            # edge (ADA/NEAR spreads ~0.48-0.49% at review). One
+            # family change: real-time spread gate 0.45% -> 0.25%;
+            # signal/TP/SL/concurrency unchanged. Edge still
+            # decaying (thirds +0.615/-0.069/-0.165 on narrow):
+            # next 10 trades net negative or another 5-loss streak
+            # -> pause and redesign signal family.
             if abs(dev) >= 0.0085:
-                leg, tp, sl, max_spread = "big", 0.020, 0.010, 0.0045
+                leg, tp, sl, max_spread = "big", 0.020, 0.010, 0.0025
             else:
                 return None
             return {"symbol": sym, "direction": -1 if dev > 0 else 1,
