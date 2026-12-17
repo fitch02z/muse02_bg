@@ -418,8 +418,18 @@ def _scan(equity):
             # decaying (thirds +0.615/-0.069/-0.165 on narrow):
             # next 10 trades net negative or another 5-loss streak
             # -> pause and redesign signal family.
-            if abs(dev) >= 0.0035:
-                leg, tp, sl, max_spread = "hf", 0.006, 0.003, 0.0025  # v5.4 HF >=10 trades/hour
+            # v5.4.1 (2026-12-17 19:11 hourly iteration,
+            # hidden_files/hf_v55_bt.py, fresh demo 1m 17x12000,
+            # narrow<=0.25% 11 syms, 9pos, tier slip, fee 0.12% RT):
+            # web candidates all worse (VWAP240 dev fade -0.142..-0.163,
+            # StochRSI+EMA pullback -0.177..-0.197, RSI2 fade
+            # -0.135..-0.157, dev+RSI7 confirm -0.112..-0.125).
+            # dev 0.35->0.38 + time stop 30->60m: 11.9 trades/h,
+            # median hold 11m, ev -0.080%/trade (h1 -0.096/h2 -0.065)
+            # vs v5.4 13.9/h ev -0.101. Still negative after costs;
+            # least-bad config meeting >=10/h mandate.
+            if abs(dev) >= 0.0038:
+                leg, tp, sl, max_spread = "hf", 0.006, 0.003, 0.0025  # v5.4.1 HF >=10 trades/hour
             else:
                 return None
             return {"symbol": sym, "direction": -1 if dev > 0 else 1,
@@ -626,7 +636,7 @@ def cmd_scalp_session(minutes):
                               flush=True)
             # 120m time stop (backtested maxhold)
             for x in positions:
-                if time.time() - first_seen.get(x["symbol"], time.time()) > 1800:  # v5.4 30m time stop
+                if time.time() - first_seen.get(x["symbol"], time.time()) > 3600:  # v5.4.1 60m time stop
                     try:
                         _close_position(x)
                         print(f"TIME-STOP close {x['symbol']}", flush=True)
